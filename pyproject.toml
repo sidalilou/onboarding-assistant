@@ -34,7 +34,7 @@ hosted = [
   "cryptography>=50.0.2,<51",
 ]
 # Préparation de l'intégration Work IQ ; non installé dans le conteneur du pilote manuel.
-workiq = ["mcp>=1.30,<2", "azure-identity>=1.27,<2"]
+workiq = ["mcp>=1.30,<3", "azure-identity>=1.27,<2"]
 dev = [
   "pytest>=9.2,<10",
   "fastapi>=0.165,<1",
