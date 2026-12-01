@@ -1,0 +1,23 @@
+# PSRule for Azure : analyse de l'infrastructure à partir des jeux de paramètres de validation.
+#   Install-Module PSRule.Rules.Azure -Scope CurrentUser
+#   Assert-PSRule -InputPath infra/tests/ -Format File
+# Les écarts restants sont des choix assumés du POC (coût, disponibilité, mode démo public) ;
+# ils sont listés dans infra/README.md, section « Analyse IaC ».
+configuration:
+  AZURE_BICEP_PARAMS_FILE_EXPANSION: true
+  AZURE_BICEP_FILE_EXPANSION: false
+  AZURE_PARAMETER_FILE_EXPANSION: false
+
+input:
+  pathIgnore:
+    - '**'
+    - '!infra/tests/*.bicepparam'
+
+include:
+  module:
+    - PSRule.Rules.Azure
+
+output:
+  culture:
+    - fr-FR
+    - en-US

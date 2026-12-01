@@ -1,0 +1,21 @@
+{
+  "type": "AdaptiveCard",
+  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+  "version": "1.5",
+  "body": [
+    { "type": "TextBlock", "text": "Remise de votre matériel — ${ticketReference}", "weight": "Bolder", "size": "Medium", "wrap": true },
+    { "type": "TextBlock", "text": "${slotStatusLabel} par le support", "wrap": true, "color": "Warning" },
+    {
+      "type": "FactSet",
+      "facts": [
+        { "title": "Date", "value": "${slotDateLabel}" },
+        { "title": "Horaire", "value": "${slotStartLabel} – ${slotEndLabel}" },
+        { "title": "Lieu", "value": "${locationLabel}" }
+      ]
+    }
+  ],
+  "actions": [
+    { "type": "Action.Submit", "$when": "${calendarCardId}", "title": "Bloquer dans mon agenda", "data": { "action": "preview_calendar_slot", "draftId": "${calendarCardId}" } },
+    { "type": "Action.Submit", "title": "Demander un autre créneau", "data": { "action": "request_other_slot", "ticketReference": "${ticketReference}" } }
+  ]
+}

@@ -1,0 +1,36 @@
+<!--
+  Opération createRequest (POST /api/tickets).
+  - Idempotency-Key obligatoire (exigé par l'API) ;
+  - corps JSON <= 64 Ko ;
+  - champs « internal » et « support » refusés (non exposés au collaborateur).
+-->
+<policies>
+  <inbound>
+    <base />
+    <check-header name="Idempotency-Key" failed-check-httpcode="400" failed-check-error-message="Idempotency-Key required" ignore-case="true" />
+    <validate-content unspecified-content-type-action="prevent" max-size="65536" size-exceeded-action="prevent" errors-variable-name="contentErrors">
+      <content type="application/json" validate-as="json" action="ignore" />
+    </validate-content>
+    <choose>
+      <when condition="@{
+          var body = context.Request.Body?.As&lt;Newtonsoft.Json.Linq.JObject&gt;(preserveContent: true);
+          return body == null
+              || body.Properties().Any(p =&gt; string.Equals(p.Name, &quot;internal&quot;, StringComparison.OrdinalIgnoreCase)
+                                         || string.Equals(p.Name, &quot;support&quot;, StringComparison.OrdinalIgnoreCase));
+      }">
+        <return-response>
+          <set-status code="400" reason="Bad Request" />
+        </return-response>
+      </when>
+    </choose>
+  </inbound>
+  <backend>
+    <base />
+  </backend>
+  <outbound>
+    <base />
+  </outbound>
+  <on-error>
+    <base />
+  </on-error>
+</policies>

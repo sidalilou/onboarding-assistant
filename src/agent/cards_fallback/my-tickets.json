@@ -1,0 +1,35 @@
+{
+  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+  "type": "AdaptiveCard",
+  "version": "1.5",
+  "msteams": { "width": "Full" },
+  "body": [
+    { "type": "TextBlock", "text": "Mes demandes (${count})", "weight": "Bolder", "size": "Medium", "wrap": true },
+    {
+      "type": "Container",
+      "$data": "${tickets}",
+      "separator": true,
+      "spacing": "Medium",
+      "selectAction": { "type": "Action.Submit", "data": { "action": "track_ticket", "ticketReference": "${reference}" } },
+      "items": [
+        {
+          "type": "ColumnSet",
+          "columns": [
+            { "type": "Column", "width": "stretch", "items": [
+              { "type": "TextBlock", "text": "**${reference}** — ${title}", "wrap": true },
+              { "type": "TextBlock", "text": "${category}", "isSubtle": true, "size": "Small", "spacing": "None", "wrap": true }
+            ] },
+            { "type": "Column", "width": "auto", "verticalContentAlignment": "Center", "items": [
+              { "type": "TextBlock", "text": "${statusLabel}", "weight": "Bolder", "color": "Accent", "wrap": true }
+            ] }
+          ]
+        }
+      ]
+    },
+    { "type": "TextBlock", "text": "Cliquez sur une demande pour voir son détail.", "isSubtle": true, "size": "Small", "wrap": true, "spacing": "Medium" }
+  ],
+  "actions": [
+    { "type": "Action.Submit", "title": "Nouvelle demande", "data": { "action": "start_request" } },
+    { "type": "Action.Submit", "title": "Mon arrivée", "data": { "action": "show_progress" } }
+  ]
+}

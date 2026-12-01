@@ -1,0 +1,19 @@
+{
+  "caseReference": "POC-10",
+  "done": 3,
+  "total": 5,
+  "arrivalDateLabel": "lundi 7 septembre",
+  "updatedAtLabel": "aujourd'hui, 09:12",
+  "tasks": [
+    { "key": "contract", "label": "Dossier administratif reçu", "position": 1, "required": true, "status": "done" },
+    { "key": "account", "label": "Compte informatique créé", "position": 2, "required": true, "status": "done" },
+    { "key": "badge", "label": "Badge d'accès préparé", "position": 3, "required": true, "status": "done" },
+    { "key": "workstation", "label": "Poste de travail préparé", "position": 4, "required": true, "status": "in_progress" },
+    { "key": "handover", "label": "Remise du poste de travail", "position": 5, "required": true, "status": "todo" }
+  ],
+  "nextStep": "Votre poste de travail est en préparation. Un créneau de remise vous sera proposé.",
+  "sources": [
+    { "index": 1, "title": "Guide d'accueil — premier jour (fictif)", "url": "https://example.com/poc/guide-accueil" },
+    { "index": 2, "title": "Dossier d'arrivée POC-10", "url": "https://example.com/poc/dossiers/POC-10" }
+  ]
+}

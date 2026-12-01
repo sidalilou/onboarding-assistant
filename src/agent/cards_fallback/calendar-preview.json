@@ -1,0 +1,14 @@
+{
+  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+  "type": "AdaptiveCard", "version": "1.5", "msteams": {"width": "Full"},
+  "body": [
+    {"type":"TextBlock","text":"Aperçu · Mon agenda personnel","size":"Medium","weight":"Bolder","wrap":true},
+    {"type":"TextBlock","text":"${subject}","weight":"Bolder","wrap":true},
+    {"type":"TextBlock","text":"${when}","wrap":true},
+    {"type":"TextBlock","text":"Ce blocage concerne uniquement votre agenda, sans invité. Le dossier reste inchangé et le rendez-vous n’est pas validé auprès du support.","wrap":true},
+    {"type":"TextBlock","text":"L’événement est ajouté directement à votre agenda via Work IQ (accès délégué, autorisé une seule fois). Sinon, vous recevrez un brouillon à enregistrer vous-même dans Outlook.","wrap":true,"isSubtle":true}
+  ],
+  "actions": [
+    {"type":"Action.Submit","title":"Confirmer pour mon agenda uniquement","data":{"action":"confirm_calendar_slot","draftId":"${draftId}"}}
+  ]
+}

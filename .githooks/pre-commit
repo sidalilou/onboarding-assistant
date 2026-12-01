@@ -1,0 +1,2 @@
+#!/bin/sh
+python tools/anonymization_guard.py || exit 1

@@ -1,0 +1,51 @@
+{
+  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+  "type": "AdaptiveCard",
+  "version": "1.5",
+  "msteams": { "width": "Full" },
+  "body": [
+    {
+      "type": "TextBlock",
+      "text": "Remise de votre poste de travail",
+      "weight": "Bolder",
+      "size": "Medium",
+      "wrap": true
+    },
+    {
+      "type": "Container",
+      "style": "warning",
+      "items": [
+        {
+          "type": "TextBlock",
+          "text": "Créneau **proposé** — non réservé dans votre agenda par le support",
+          "weight": "Bolder",
+          "wrap": true
+        }
+      ]
+    },
+    {
+      "type": "FactSet",
+      "facts": [
+        { "title": "Date", "value": "${slotDateLabel}" },
+        { "title": "Horaire", "value": "${slotStartLabel} – ${slotEndLabel}" },
+        { "title": "Lieu", "value": "${locationLabel}" },
+        { "title": "Dossier", "value": "${ticketReference}" }
+      ]
+    },
+    {
+      "type": "TextBlock",
+      "text": "Le support propose cet horaire. Vous pouvez le noter dans votre agenda personnel sans valider le rendez-vous auprès du support, ou demander un autre horaire.",
+      "wrap": true,
+      "isSubtle": true,
+      "size": "Small"
+    }
+  ],
+  "actions": [
+    { "type": "Action.Submit", "$when": "${calendarCardId}", "title": "Bloquer dans mon agenda", "data": { "action": "preview_calendar_slot", "draftId": "${calendarCardId}" } },
+    {
+      "type": "Action.Submit",
+      "title": "Ce créneau ne me convient pas",
+      "data": { "action": "request_other_slot", "ticketReference": "${ticketReference}" }
+    }
+  ]
+}

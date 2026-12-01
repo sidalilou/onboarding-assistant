@@ -1,0 +1,104 @@
+<!--
+  Politique de l'API « ticketing collaborateur » (phase 2, ADR-002 / ADR-003 / ADR-004).
+  Named values attendus (créés par infra/modules/apim.bicep) :
+    tenant-id, jwt-audience, allowed-client-app-ids, gateway-hmac-key (Key Vault), backend-token-audience
+  Principes :
+    - seul l'agent (identité d'agent Entra) peut appeler : validate-jwt + liste blanche appid/azp ;
+    - l'identité utilisateur (aadObjectId) n'est jamais crue telle quelle par l'API :
+      la passerelle la ré-émet dans des en-têtes signés (HMAC) qu'elle seule peut produire ;
+    - paramètre « support » et paramètres de requête inconnus refusés ;
+    - aucun corps ni en-tête journalisé (cf. diagnostics Bicep).
+  Les expressions évitent les caractères XML « < » et « & » bruts.
+-->
+<policies>
+  <inbound>
+    <base />
+    <!-- 1. Authentification de l'appelant : jeton de l'identité d'agent -->
+    <validate-jwt header-name="Authorization" require-scheme="Bearer" failed-validation-httpcode="401" failed-validation-error-message="Unauthorized" output-token-variable-name="agentJwt">
+      <openid-config url="https://login.microsoftonline.com/{{tenant-id}}/v2.0/.well-known/openid-configuration" />
+      <audiences>
+        <audience>{{jwt-audience}}</audience>
+      </audiences>
+      <issuers>
+        <issuer>https://login.microsoftonline.com/{{tenant-id}}/v2.0</issuer>
+        <issuer>https://sts.windows.net/{{tenant-id}}/</issuer>
+      </issuers>
+    </validate-jwt>
+    <set-variable name="callerAppId" value="@{
+        var jwt = (Jwt)context.Variables[&quot;agentJwt&quot;];
+        var azp = jwt.Claims.GetValueOrDefault(&quot;azp&quot;, string.Empty);
+        return string.IsNullOrEmpty(azp) ? jwt.Claims.GetValueOrDefault(&quot;appid&quot;, string.Empty) : azp;
+    }" />
+    <choose>
+      <when condition="@(!&quot;{{allowed-client-app-ids}}&quot;.Split(',').Select(s =&gt; s.Trim()).Contains((string)context.Variables[&quot;callerAppId&quot;]))">
+        <return-response>
+          <set-status code="403" reason="Forbidden" />
+        </return-response>
+      </when>
+    </choose>
+    <!-- 2. Identité utilisateur fournie par l'agent (issue de l'Activity Teams : aadObjectId) -->
+    <set-variable name="userOid" value="@(context.Request.Headers.GetValueOrDefault(&quot;X-User-Object-Id&quot;, string.Empty).Trim())" />
+    <choose>
+      <when condition="@(!System.Text.RegularExpressions.Regex.IsMatch((string)context.Variables[&quot;userOid&quot;], &quot;^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$&quot;))">
+        <return-response>
+          <set-status code="400" reason="Bad Request" />
+        </return-response>
+      </when>
+    </choose>
+    <!-- 3. Limitation de débit : 100 appels / minute / utilisateur (aligné sur l'API) -->
+    <rate-limit-by-key calls="100" renewal-period="60" counter-key="@((string)context.Variables[&quot;userOid&quot;])" increment-condition="@(true)" />
+    <!-- 4. Paramètres de requête : seul « search » est accepté (refus explicite de « support ») -->
+    <choose>
+      <when condition="@(context.Request.Url.Query.Keys.Any(k =&gt; !string.Equals(k, &quot;search&quot;, StringComparison.OrdinalIgnoreCase)))">
+        <return-response>
+          <set-status code="400" reason="Bad Request" />
+        </return-response>
+      </when>
+    </choose>
+    <!-- 5. Nettoyage : rien de ce que l'appelant envoie ne doit usurper la passerelle -->
+    <set-header name="X-User-Object-Id" exists-action="delete" />
+    <set-header name="Cookie" exists-action="delete" />
+    <set-header name="X-CSRF-TOKEN" exists-action="delete" />
+    <set-header name="X-Forwarded-User" exists-action="delete" />
+    <!-- 6. En-têtes d'identité signés par la passerelle (format proposé dans ADR-004) -->
+    <set-variable name="gwTs" value="@(DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString())" />
+    <set-variable name="gwSig" value="@{
+        var payload = string.Join(&quot;|&quot;, (string)context.Variables[&quot;userOid&quot;], (string)context.Variables[&quot;gwTs&quot;], context.Request.Method, context.RequestId.ToString());
+        using (var h = new System.Security.Cryptography.HMACSHA256(Convert.FromBase64String(&quot;{{gateway-hmac-key}}&quot;)))
+        {
+            return Convert.ToBase64String(h.ComputeHash(System.Text.Encoding.UTF8.GetBytes(payload)));
+        }
+    }" />
+    <set-header name="X-Gateway-User-Oid" exists-action="override">
+      <value>@((string)context.Variables["userOid"])</value>
+    </set-header>
+    <set-header name="X-Gateway-Timestamp" exists-action="override">
+      <value>@((string)context.Variables["gwTs"])</value>
+    </set-header>
+    <set-header name="X-Gateway-Request-Id" exists-action="override">
+      <value>@(context.RequestId.ToString())</value>
+    </set-header>
+    <set-header name="X-Gateway-Signature" exists-action="override">
+      <value>@((string)context.Variables["gwSig"])</value>
+    </set-header>
+    <!-- 7. Authentification passerelle -> API sur site (ADR-004) : jeton Entra de l'identité managée APIM.
+         Remplace le jeton de l'agent. Alternative mTLS : authentication-certificate (commentée). -->
+    <authentication-managed-identity resource="{{backend-token-audience}}" />
+    <!-- <authentication-certificate certificate-id="backend-client-cert" /> -->
+  </inbound>
+  <backend>
+    <forward-request timeout="30" follow-redirects="false" />
+  </backend>
+  <outbound>
+    <base />
+    <set-header name="Server" exists-action="delete" />
+    <set-header name="X-Powered-By" exists-action="delete" />
+    <set-header name="X-AspNet-Version" exists-action="delete" />
+    <set-header name="Set-Cookie" exists-action="delete" />
+  </outbound>
+  <on-error>
+    <base />
+    <set-header name="Server" exists-action="delete" />
+    <set-header name="X-Powered-By" exists-action="delete" />
+  </on-error>
+</policies>

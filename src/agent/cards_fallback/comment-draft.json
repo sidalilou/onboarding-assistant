@@ -1,0 +1,14 @@
+{
+  "type": "AdaptiveCard",
+  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+  "version": "1.5",
+  "body": [
+    { "type": "TextBlock", "text": "Commentaire pour ${ticketReference} — non envoyé", "weight": "Bolder", "size": "Medium", "wrap": true },
+    { "type": "TextBlock", "text": "${ticketTitle}", "wrap": true, "isSubtle": true },
+    { "type": "Input.Text", "id": "body", "label": "Votre commentaire (visible par le support)", "isMultiline": true, "isRequired": true, "maxLength": 8000, "value": "${body}" }
+  ],
+  "actions": [
+    { "type": "Action.Submit", "title": "Envoyer le commentaire", "style": "positive", "data": { "action": "confirm_comment", "draftId": "${draftId}" } },
+    { "type": "Action.Submit", "title": "Annuler", "associatedInputs": "none", "data": { "action": "cancel_comment", "draftId": "${draftId}" } }
+  ]
+}

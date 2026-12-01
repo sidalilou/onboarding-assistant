@@ -1,0 +1,99 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentParameters.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "environmentName": {
+      "value": "${AZURE_ENV_NAME}"
+    },
+    "location": {
+      "value": "${AZURE_LOCATION}"
+    },
+    "principalId": {
+      "value": "${AZURE_PRINCIPAL_ID}"
+    },
+    "ticketingApiBaseUrl": {
+      "value": "${TICKETING_API_BASE_URL=http://127.0.0.1:8080}"
+    },
+    "enableNetworkIsolation": {
+      "value": "${ENABLE_NETWORK_ISOLATION=false}"
+    },
+    "deployKeyVault": {
+      "value": "${DEPLOY_KEY_VAULT=false}"
+    },
+    "deployApim": {
+      "value": "${DEPLOY_APIM=false}"
+    },
+    "apimBackendUrl": {
+      "value": "${APIM_BACKEND_URL=https://ticketing.example.invalid}"
+    },
+    "apimGatewayHmacKey": {
+      "value": "${APIM_GATEWAY_HMAC_KEY=}"
+    },
+    "agentPrincipalId": {
+      "value": "${AGENT_IDENTITY_PRINCIPAL_ID=}"
+    },
+    "deploySearch": {
+      "value": "${DEPLOY_SEARCH=false}"
+    },
+    "aiSearchEndpoint": {
+      "value": "${AZURE_SEARCH_ENDPOINT=}"
+    },
+    "copilotBridgeKey": {
+      "value": "${COPILOT_BRIDGE_KEY=}"
+    },
+    "existingVnetResourceId": {
+      "value": "${EXISTING_VNET_RESOURCE_ID=}"
+    },
+    "hubVnetResourceId": {
+      "value": "${HUB_VNET_RESOURCE_ID=}"
+    },
+    "hubFirewallPrivateIp": {
+      "value": "${HUB_FIREWALL_PRIVATE_IP=}"
+    },
+    "privateDnsZonesMode": {
+      "value": "${PRIVATE_DNS_ZONES_MODE=create}"
+    },
+    "existingPrivateDnsZonesResourceGroupId": {
+      "value": "${PRIVATE_DNS_ZONES_RESOURCE_GROUP_ID=}"
+    },
+    "apimSku": {
+      "value": "${APIM_SKU=Developer}"
+    },
+    "apimBotIngressBackendUrl": {
+      "value": "${APIM_BOT_INGRESS_BACKEND_URL=}"
+    },
+    "apimBotAppId": {
+      "value": "${APIM_BOT_APP_ID=}"
+    },
+    "deployMcpServer": {
+      "value": "${DEPLOY_MCP_SERVER=false}"
+    },
+    "mcpServerImage": {
+      "value": "${MCP_SERVER_IMAGE=}"
+    },
+    "mcpApiClientId": {
+      "value": "${MCP_API_CLIENT_ID=}"
+    },
+    "mcpAgentInvocationsUrl": {
+      "value": "${MCP_AGENT_INVOCATIONS_URL=}"
+    },
+    "mcpInternalOnly": {
+      "value": "${MCP_INTERNAL_ONLY=false}"
+    },
+    "storeCopilotBridgeKeyInVault": {
+      "value": "${COPILOT_BRIDGE_KEY_IN_VAULT=false}"
+    },
+    "workiqClientId": {
+      "value": "${WORKIQ_CLIENT_ID=}"
+    },
+    "workiqAuthBaseUrl": {
+      "value": "${WORKIQ_AUTH_BASE_URL=}"
+    },
+    "workiqClientSecret": {
+      "value": "${WORKIQ_CLIENT_SECRET=}"
+    },
+    "storeWorkiqClientSecretInVault": {
+      "value": "${WORKIQ_CLIENT_SECRET_IN_VAULT=false}"
+    }
+  }
+}

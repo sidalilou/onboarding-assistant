@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            mcp-server/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,hosted,workiq]" -r mcp-server/requirements.txt
+
+      - name: Run tests
+        run: python -m pytest -q
+
+      - name: Anonymization guard
+        run: python tools/anonymization_guard.py --all
+
+      - name: Dependency audit (locked images)
+        run: |
+          pip-audit -r requirements-hosted.txt --no-deps --disable-pip
+          pip-audit -r mcp-server/requirements.lock --no-deps --disable-pip
+
+  infra:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Bicep lint and build
+        run: |
+          az bicep install
+          az bicep upgrade
+          az bicep lint --file infra/main.bicep
+          az bicep build-params --file infra/tests/demo.bicepparam --stdout > /dev/null
+          az bicep build-params --file infra/tests/entreprise.bicepparam --stdout > /dev/null

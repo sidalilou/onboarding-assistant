@@ -1,0 +1,55 @@
+[build-system]
+requires = ["hatchling>=1.24"]
+build-backend = "hatchling.build"
+
+[project]
+name = "teams-onboarding-assistant"
+version = "0.1.0"
+description = "POC — assistant d'accueil des nouveaux arrivants (Foundry hosted agent, Teams / M365 Copilot)"
+requires-python = ">=3.11"
+# Bornes basses = versions auditées (pip-audit, 2026-12) ; versions exactes et empreintes dans
+# requirements-hosted.txt (image de l'agent) et mcp-server/requirements.lock.
+dependencies = [
+  "httpx>=0.28.1,<1",
+  "tzdata>=2026.1",
+]
+
+[project.optional-dependencies]
+mock = [
+  "fastapi>=0.165,<1",
+  "uvicorn>=0.54,<1",
+]
+# SDK cloud — non requis pour les tests locaux. Versions vérifiées sur PyPI
+# (azure-ai-agentserver-activity 1.0.0 GA, microsoft-agents-* 1.9.0 en dépendances,
+# agent-framework-core 1.26, agent-framework-foundry 1.16). Le méta-paquet
+# `agent-framework` (tire [all]) et `agent-framework-azure-ai` (obsolète) sont évités.
+hosted = [
+  "azure-ai-agentserver-activity>=1.0,<2",
+  "agent-framework-core>=1.26,<2",
+  "agent-framework-foundry>=1.16,<2",
+  "agent-framework-openai>=1.18,<2",
+  "azure-identity>=1.27,<2",
+  "azure-monitor-opentelemetry>=1.8.12,<2",
+  # Work IQ direct : chiffrement AES-GCM du jeton de rafraîchissement délégué (déjà verrouillé via msal).
+  "cryptography>=50.0.2,<51",
+]
+# Préparation de l'intégration Work IQ ; non installé dans le conteneur du pilote manuel.
+workiq = ["mcp>=1.30,<2", "azure-identity>=1.27,<2"]
+dev = [
+  "pytest>=9.2,<10",
+  "fastapi>=0.165,<1",
+  "uvicorn>=0.54,<1",
+  "httpx>=0.28.1,<1",
+  "pip-audit>=2.9,<3",
+]
+
+[project.scripts]
+onboarding-agent-cli = "agent.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agent"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "mock-api", "mcp-server", "tests"]
+testpaths = ["tests"]
+addopts = "-q"

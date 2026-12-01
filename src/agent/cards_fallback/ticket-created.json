@@ -1,0 +1,20 @@
+{
+  "type": "AdaptiveCard",
+  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+  "version": "1.5",
+  "body": [
+    { "type": "TextBlock", "text": "Demande créée — ${ticketReference}", "weight": "Bolder", "size": "Medium", "wrap": true },
+    { "type": "TextBlock", "text": "${ticketTitle}", "wrap": true },
+    {
+      "type": "FactSet",
+      "facts": [
+        { "title": "Catégorie", "value": "${categoryName}" },
+        { "title": "Statut", "value": "${statusLabel}" },
+        { "title": "Créée le", "value": "${createdAtLabel}" }
+      ]
+    }
+  ],
+  "actions": [
+    { "type": "Action.Submit", "title": "Suivre cette demande", "data": { "action": "track_ticket", "ticketReference": "${ticketReference}" } }
+  ]
+}

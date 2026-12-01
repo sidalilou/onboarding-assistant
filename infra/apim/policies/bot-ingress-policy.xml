@@ -1,0 +1,41 @@
+<!--
+  Entrée Bot Service vers l'agent hébergé quand le compte Foundry est privé (mode isolé).
+  Chaîne : canal Teams / Microsoft 365 Copilot -> entrée HTTPS du client (Application Gateway/WAF ou
+  pare-feu du hub, certificat sur un nom de domaine du client) -> APIM interne -> point d'activité de
+  l'agent par l'endpoint privé Foundry.
+  Named value attendu : bot-app-id (Microsoft App ID de la ressource Bot créée à la publication).
+  Contrôles :
+    - jeton Bot Framework obligatoire, signature vérifiée (métadonnées OpenID Bot Framework),
+      émetteur api.botframework.com, audience = App ID du bot ;
+    - méthode POST /messages uniquement (seule opération déclarée) ;
+    - jeton transmis sans modification : l'agent hébergé le valide à son tour (BotServiceRbac) ;
+    - taille de corps et débit bornés.
+-->
+<policies>
+  <inbound>
+    <base />
+    <validate-jwt header-name="Authorization" require-scheme="Bearer" failed-validation-httpcode="401" failed-validation-error-message="Unauthorized">
+      <openid-config url="https://login.botframework.com/v1/.well-known/openidconfiguration" />
+      <audiences>
+        <audience>{{bot-app-id}}</audience>
+      </audiences>
+      <issuers>
+        <issuer>https://api.botframework.com</issuer>
+      </issuers>
+    </validate-jwt>
+    <validate-content unspecified-content-type-action="prevent" max-size="262144" size-exceeded-action="prevent" errors-variable-name="contentErrors">
+      <content type="application/json" validate-as="json" action="prevent" />
+    </validate-content>
+    <!-- Plafond global : derrière la passerelle d'entrée du client, l'IP source n'est pas discriminante. -->
+    <rate-limit-by-key calls="600" renewal-period="60" counter-key="bot-ingress" />
+  </inbound>
+  <backend>
+    <base />
+  </backend>
+  <outbound>
+    <base />
+  </outbound>
+  <on-error>
+    <base />
+  </on-error>
+</policies>

@@ -1,0 +1,519 @@
+"""Planification de la remise du PC avec Work IQ (agenda Microsoft 365 de l'utilisateur appelant).
+
+Le client parle au point MCP d'une toolbox Foundry dont la connexion Work IQ est déléguée
+(`UserEntraToken`) : chaque lecture ou écriture s'exécute avec les droits Microsoft 365 de la
+personne qui a déclenché le tour Teams, jamais avec une identité applicative.
+
+- lecture : `/me`, heures ouvrées, `calendarView` du technicien, et agenda de l'arrivant s'il est partagé ;
+- écriture : `create_entity /me/events` avec l'arrivant en participant (Outlook envoie l'invitation).
+
+La politique Work IQ du tenant bloque les écritures par défaut : ce refus est remonté tel quel
+(`WorkIQPolicyDenied`) pour basculer sur une invitation Outlook pré-remplie, sans réessai.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime, time, timedelta, timezone
+from typing import Any, Awaitable, Callable
+from urllib.parse import quote, urlencode
+from zoneinfo import ZoneInfo
+
+import httpx
+
+logger = logging.getLogger(__name__)
+PARIS = ZoneInfo('Europe/Paris')
+ENDPOINT = re.compile(r'https://[a-z0-9-]+\.services\.ai\.azure\.com/api/projects/[\w-]+/toolboxes/[\w-]+'
+                      r'(/versions/[\w.-]+)?/mcp\?api-version=v1')
+SLOT_MINUTES = 30
+DAY_START, DAY_END = time(9, 0), time(17, 30)
+LUNCH = (time(12, 0), time(13, 30))
+
+
+class WorkIQUnavailable(Exception):
+    """Aucune donnée fiable : la carte le dit et propose le mode manuel."""
+
+
+class WorkIQConsentRequired(WorkIQUnavailable):
+    """Connexion OAuth Work IQ : l'utilisateur doit consentir une fois via le lien Foundry."""
+
+    def __init__(self, url: str):
+        super().__init__('consent_required')
+        self.url = url
+
+
+CONSENT_URL = re.compile(r'https://[a-z0-9.-]+\.(?:consent\.azure-apihub\.net|azure-apim\.net)/[^\s"\\]+')
+
+
+class WorkIQPolicyDenied(Exception):
+    """La politique Work IQ du tenant refuse cette écriture (gouvernance, pas une panne)."""
+
+
+class WorkIQUncertain(Exception):
+    """L'écriture a pu partir : ni réessai ni lien de secours, il faut vérifier l'agenda."""
+
+
+@dataclass
+class Availability:
+    me_name: str
+    me_mail: str
+    guest_name: str
+    guest_mail: str
+    busy: list[tuple[datetime, datetime]] = field(default_factory=list)
+    sources: list[str] = field(default_factory=list)
+    guest_calendar_read: bool = False
+    endpoint: str = ''
+    # Créneaux communes calculés par Outlook (FindMeetingTimes) : organisateur et arrivant libres.
+    suggested: list[tuple[datetime, datetime]] = field(default_factory=list)
+
+
+def _graph_dt(value: dict[str, Any] | None) -> datetime | None:
+    if not isinstance(value, dict) or not value.get('dateTime'):
+        return None
+    raw = value['dateTime'].rstrip('Z')[:26]
+    dt = datetime.fromisoformat(raw)
+    zone = (value.get('timeZone') or 'UTC')
+    return dt.replace(tzinfo=timezone.utc if zone.upper() in ('UTC', 'Z') else PARIS).astimezone(timezone.utc)
+
+
+def _busy(rows: Any) -> list[tuple[datetime, datetime]]:
+    out = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or row.get('showAs') in ('free', 'workingElsewhere') or row.get('isCancelled'):
+            continue
+        start, end = _graph_dt(row.get('start')), _graph_dt(row.get('end'))
+        if start and end and end > start:
+            out.append((start, end))
+    return out
+
+
+def find_slots(days: list[date], busy: list[tuple[datetime, datetime]], *, count: int = 3,
+               minutes: int = SLOT_MINUTES, not_before: datetime | None = None) -> list[tuple[datetime, datetime]]:
+    """Premiers créneaux libres en heures ouvrées (Paris), pause déjeuner exclue, un seul par heure pleine."""
+    found: list[tuple[datetime, datetime]] = []
+    for day in days:
+        cursor = datetime.combine(day, DAY_START, PARIS)
+        stop = datetime.combine(day, DAY_END, PARIS)
+        while cursor + timedelta(minutes=minutes) <= stop and len(found) < count:
+            start, end = cursor, cursor + timedelta(minutes=minutes)
+            cursor += timedelta(minutes=minutes)
+            if start.time() < LUNCH[1] and end.time() > LUNCH[0]:
+                continue
+            if not_before and start.astimezone(timezone.utc) < not_before:
+                continue
+            s, e = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
+            if any(b0 < e and s < b1 for b0, b1 in busy):
+                continue
+            # Des créneaux espacés laissent un vrai choix au technicien.
+            if found and s - found[-1][0] < timedelta(minutes=90) and s.date() == found[-1][0].date():
+                continue
+            found.append((s, e))
+        if len(found) >= count:
+            break
+    return found
+
+
+def spread(candidates: list[tuple[datetime, datetime]], *, count: int = 3,
+           not_before: datetime | None = None) -> list[tuple[datetime, datetime]]:
+    """Garde des suggestions espacées, hors pause déjeuner et dans le futur (mêmes règles que find_slots)."""
+    found: list[tuple[datetime, datetime]] = []
+    for s, e in sorted(candidates):
+        local_s, local_e = s.astimezone(PARIS), e.astimezone(PARIS)
+        if local_s.time() < LUNCH[1] and local_e.time() > LUNCH[0]:
+            continue
+        if not_before and s < not_before:
+            continue
+        if found and s - found[-1][0] < timedelta(minutes=90) and s.date() == found[-1][0].date():
+            continue
+        found.append((s, e))
+        if len(found) >= count:
+            break
+    return found
+
+
+def _free_suggestions(data: dict[str, Any]) -> list[tuple[datetime, datetime]]:
+    """Suggestions FindMeetingTimes où l'organisateur et tous les participants sont libres."""
+    found = []
+    for item in data.get('meetingTimeSuggestions') or []:
+        if not isinstance(item, dict):
+            continue
+        slot = item.get('meetingTimeSlot') or {}
+        people = item.get('attendeeAvailability') or []
+        if item.get('organizerAvailability', 'free') != 'free' or any(
+                p.get('availability') not in ('free', None) for p in people if isinstance(p, dict)):
+            continue
+        s, e = _graph_dt(slot.get('start')), _graph_dt(slot.get('end'))
+        if s and e:
+            found.append((s, e))
+    return found
+
+
+def _tool_json(text: str) -> dict[str, Any]:
+    """Les serveurs Agent 365 répondent « Message.\\n{json} » : on extrait l'objet JSON."""
+    try:
+        # Le JSON est suivi d'un bloc « CorrelationId: … » : on ne décode que le premier objet.
+        value, _ = json.JSONDecoder().raw_decode(text[text.index('{'):])
+    except ValueError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def outlook_compose_link(*, subject: str, body: str, start: datetime, end: datetime, attendees: list[str],
+                         location: str) -> str:
+    """Invitation Outlook pré-remplie : rien n'est envoyé tant que l'organisateur ne clique pas « Envoyer »."""
+    params = {'subject': subject, 'body': body, 'location': location, 'to': ','.join(attendees),
+              'startdt': start.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+              'enddt': end.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
+    return 'https://outlook.office.com/calendar/deeplink/compose?' + urlencode(params, quote_via=quote)
+
+
+TokenProvider = Callable[[], Awaitable[str]]
+
+
+class WorkIQScheduler:
+    def __init__(self, endpoint: str | tuple[str, ...], token: TokenProvider, *,
+                 headers: Callable[[], dict[str, str]] | None = None,
+                 transport: httpx.AsyncBaseTransport | None = None, shared_calendars: tuple[str, ...] = (),
+                 calendar_endpoint: str = ''):
+        # Plusieurs toolboxes possibles, essayées dans l'ordre : passthrough Entra puis OAuth avec consentement.
+        self.endpoints = (endpoint,) if isinstance(endpoint, str) else tuple(endpoint)
+        if not self.endpoints or not all(ENDPOINT.fullmatch(e) for e in self.endpoints):
+            raise ValueError('Point MCP de toolbox Foundry attendu.')
+        # Serveur MCP Agenda Microsoft 365 (mcp_CalendarTools) : disponibilités communes et invitation.
+        # Plusieurs toolboxes possibles : passthrough Entra (hors Teams), puis OAuth délégué (canal Teams).
+        self.calendar_endpoints = tuple(e.strip() for e in calendar_endpoint.split(',') if e.strip())
+        if not all(ENDPOINT.fullmatch(e) for e in self.calendar_endpoints):
+            raise ValueError('Point MCP de toolbox Foundry attendu pour l’agenda.')
+        self.calendar_endpoint = self.calendar_endpoints[0] if self.calendar_endpoints else ''
+        self.endpoint, self._token, self._headers, self._transport = self.endpoints[0], token, headers, transport
+        self.shared_calendars = self._shared(shared_calendars)
+
+    @staticmethod
+    def _shared(paths: tuple[str, ...]) -> tuple[str, ...]:
+        # Agendas d'équipe lisibles par le technicien (ex. /groups/{id}/calendarView) : astreintes, absences.
+        return tuple(p for p in paths if re.fullmatch(r'/groups/[0-9a-f-]{36}', p))
+
+    async def _post(self, endpoint: str, tool: str, arguments: dict[str, Any],
+                    call_headers: dict[str, str] | None = None) -> dict[str, Any]:
+        context = call_headers if call_headers is not None else (self._headers() if self._headers else {})
+        headers = {'Authorization': f'Bearer {await self._token()}', 'Accept': 'application/json, text/event-stream',
+                   **context}
+        # trust_env : l'hébergement Foundry peut imposer un proxy sortant (comme pour le modèle et AI Search).
+        async with httpx.AsyncClient(transport=self._transport, timeout=60, follow_redirects=False) as client:
+            response = await client.post(endpoint, headers=headers, json={
+                'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': tool, 'arguments': arguments}})
+        response.raise_for_status()
+        return response.json()
+
+    @staticmethod
+    def _toolbox_error(payload: dict[str, Any], label: str) -> None:
+        """Erreur JSON-RPC de la toolbox (aucun appel au serveur) : consentement à demander ou indisponibilité."""
+        message = str(payload['error'].get('message', ''))
+        # Le lien peut être le message entier ou figurer dans le JSON imbriqué des sources en échec.
+        link = CONSENT_URL.search(message)
+        if link:
+            raise WorkIQConsentRequired(link.group(0))
+        logger.warning('%s_toolbox_error: %s', label, message[:600])
+        raise WorkIQUnavailable(f'{label}_toolbox_error')
+
+    async def _calendar(self, name: str, arguments: dict[str, Any], *,
+                        mutation: bool = False) -> tuple[dict[str, Any], str]:
+        """Appel au serveur Agenda : renvoie l'objet JSON de la réponse et le texte brut (erreur éventuelle).
+
+        Les toolboxes sont essayées dans l'ordre (la dernière qui a répondu en premier). Une toolbox en erreur
+        avant tout appel au serveur passe la main ; une réponse du serveur, même en échec, est définitive.
+        """
+        consent: WorkIQConsentRequired | None = None
+        order = sorted(self.calendar_endpoints, key=lambda e: e != self.calendar_endpoint)
+        for endpoint in order:
+            try:
+                payload = await self._post(endpoint, f'calendar___{name}', arguments)
+                if payload.get('error'):
+                    self._toolbox_error(payload, 'calendar')
+            except WorkIQConsentRequired as exc:
+                consent = consent or exc
+                continue
+            except WorkIQUnavailable:
+                continue
+            except (httpx.TimeoutException, httpx.TransportError):
+                if mutation:
+                    raise
+                continue
+            self.calendar_endpoint = endpoint
+            result = payload.get('result') or {}
+            text = ' '.join(c.get('text', '') for c in result.get('content') or [] if isinstance(c, dict))
+            if result.get('isError'):
+                logger.warning('calendar_tool_error: %s', text[:300])
+                return {}, text
+            return _tool_json(text), text
+        raise consent or WorkIQUnavailable('calendar_unavailable')
+
+    async def block_personal(self, *, subject: str, start: datetime, end: datetime) -> dict[str, Any]:
+        """Blocage dans l'agenda de l'appelant (sans invité) via le serveur Agenda Work IQ.
+
+        Lève WorkIQConsentRequired / WorkIQUnavailable avant tout envoi au serveur, WorkIQUncertain si le
+        résultat d'une écriture partie n'est pas vérifiable, WorkIQPolicyDenied si le serveur l'a refusée.
+        """
+        try:
+            data, text = await self._calendar('CreateEvent', {
+                'subject': subject, 'attendeeEmails': [],
+                'startDateTime': start.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S'),
+                'endDateTime': end.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S'), 'timeZone': 'UTC',
+                'isOnlineMeeting': False, 'allowNewTimeProposals': False}, mutation=True)
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            raise WorkIQUncertain() from exc
+        if not data.get('id'):
+            raise WorkIQPolicyDenied(text[:200]) if text else WorkIQUncertain()
+        return data
+
+    async def _call(self, name: str, arguments: dict[str, Any], call_headers: dict[str, str] | None = None
+                    ) -> dict[str, Any]:
+        payload = await self._post(self.endpoint, f'workiq___{name}', arguments, call_headers)
+        if payload.get('error'):
+            self._toolbox_error(payload, 'workiq')
+        if isinstance(payload.get('result'), dict) and payload['result'].get('isError') and not isinstance(
+                payload['result'].get('structuredContent'), dict):
+            texts = ' '.join(c.get('text', '') for c in payload['result'].get('content') or [] if isinstance(c, dict))
+            logger.warning('workiq_tool_error: %s', texts[:300])
+        result = payload.get('result') or {}
+        content = result.get('structuredContent')
+        if not isinstance(content, dict):
+            texts = [c.get('text', '') for c in result.get('content') or [] if isinstance(c, dict)]
+            try:
+                content = json.loads(texts[0]) if texts else {}
+            except ValueError:
+                content = {}
+        return content if isinstance(content, dict) else {}
+
+    async def ask(self, question: str, call_headers: dict[str, str] | None = None) -> str:
+        """Recherche Microsoft 365 (SharePoint, fichiers, courriels) via Work IQ, avec les droits délégués du tour.
+
+        Lecture seule. Lève WorkIQConsentRequired si la connexion OAuth demande un consentement,
+        WorkIQUnavailable si aucune toolbox ne répond.
+        """
+        consent: WorkIQConsentRequired | None = None
+        for endpoint in sorted(self.endpoints, key=lambda e: e != self.endpoint):
+            try:
+                payload = await self._post(endpoint, 'workiq___ask', {'question': question[:500],
+                                                                      'timeZone': 'Europe/Paris'}, call_headers)
+                if payload.get('error'):
+                    self._toolbox_error(payload, 'workiq')
+            except WorkIQConsentRequired as exc:
+                consent = consent or exc
+                continue
+            except WorkIQUnavailable:
+                continue
+            except (httpx.HTTPError, ValueError) as exc:
+                logger.warning('workiq_ask_failed: %s: %s', type(exc).__name__, str(exc)[:300])
+                continue
+            self.endpoint = endpoint
+            result = payload.get('result') or {}
+            structured = result.get('structuredContent')
+            answer = structured.get('answer') if isinstance(structured, dict) else None
+            if not isinstance(answer, str) or not answer.strip():
+                answer = ' '.join(c.get('text', '') for c in result.get('content') or [] if isinstance(c, dict))
+            if result.get('isError') or not answer.strip():
+                logger.warning('workiq_ask_error: %s', answer[:300])
+                raise WorkIQUnavailable('ask_failed')
+            return answer.strip()
+        raise consent or WorkIQUnavailable('ask_unavailable')
+
+    async def whoami(self, call_headers: dict[str, str] | None = None) -> dict[str, Any]:
+        """Diagnostic : identité Microsoft 365 vue par Work IQ pour l'appel en cours (aucune donnée métier)."""
+        results = (await self._call('fetch', {'entityUrls': ['/me?$select=id']}, call_headers)).get('results') or [{}]
+        first = results[0] if isinstance(results[0], dict) else {}
+        return {'statusCode': first.get('statusCode'), 'id': (first.get('data') or {}).get('id')}
+
+    async def availability(self, me_oid: str, guest_oid: str, start: datetime, end: datetime) -> Availability:
+        consent: WorkIQConsentRequired | None = None
+        # La dernière toolbox qui a répondu est essayée en premier (OAuth dans Teams, Entra ailleurs).
+        for endpoint in sorted(self.endpoints, key=lambda e: e != self.endpoint):
+            self.endpoint = endpoint
+            try:
+                found = await self._availability(me_oid, guest_oid, start, end)
+                found.endpoint = endpoint
+                # Le consentement à l'agenda est demandé ici aussi : l'invitation en dépend.
+                await self._common_slots(found, start, end)
+                return found
+            except WorkIQConsentRequired as exc:
+                consent = consent or exc
+            except WorkIQUnavailable as exc:
+                if str(exc) == 'identity_mismatch':
+                    raise
+                logger.warning('workiq_endpoint_unavailable: %s', exc)
+            except (httpx.HTTPError, ValueError) as exc:
+                logger.warning('workiq_endpoint_failed: %s: %s', type(exc).__name__, str(exc)[:300])
+        self.endpoint = self.endpoints[0]
+        raise consent or WorkIQUnavailable('all_endpoints_failed')
+
+    async def _availability(self, me_oid: str, guest_oid: str, start: datetime, end: datetime) -> Availability:
+        window = (f"startDateTime={start.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
+                  f"&endDateTime={end.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
+                  '&$select=start,end,showAs,isCancelled&$top=100')
+        paths = ['/me?$select=id,displayName,mail', f'/me/calendarView?{window}',
+                 f'/users/{guest_oid}?$select=id,displayName,mail', f'/users/{guest_oid}/calendarView?{window}',
+                 *(f'{g}/calendarView?{window}' for g in self.shared_calendars)]
+        results = (await self._call('fetch', {'entityUrls': paths})).get('results')
+        if not isinstance(results, list) or len(results) != len(paths):
+            raise WorkIQUnavailable('fetch_shape')
+        ok = lambda i: results[i].get('statusCode') == 200 and isinstance(results[i].get('data'), dict)
+        if not (ok(0) and ok(1) and ok(2)):
+            raise WorkIQUnavailable('read_denied')
+        me, guest = results[0]['data'], results[2]['data']
+        # Défense en profondeur : Work IQ doit agir au nom de la personne du tour Teams.
+        if (me.get('id') or '').lower() != me_oid.lower() or (guest.get('id') or '').lower() != guest_oid.lower():
+            raise WorkIQUnavailable('identity_mismatch')
+        if not me.get('mail') or not guest.get('mail'):
+            raise WorkIQUnavailable('no_mailbox')
+        found = Availability(me.get('displayName') or '', me['mail'], guest.get('displayName') or '', guest['mail'])
+        found.busy += _busy(results[1]['data'].get('value'))
+        found.sources.append('votre agenda Outlook')
+        if ok(3):
+            found.busy += _busy(results[3]['data'].get('value'))
+            found.guest_calendar_read = True
+            found.sources.append(f"l’agenda de {found.guest_name or 'l’arrivant'}")
+        for i, _ in enumerate(self.shared_calendars, start=4):
+            if ok(i):
+                found.busy += _busy(results[i]['data'].get('value'))
+                found.sources.append('l’agenda partagé du support')
+        return found
+
+    async def _common_slots(self, found: Availability, start: datetime, end: datetime) -> None:
+        """FindMeetingTimes : Outlook croise la disponibilité de l'organisateur et celle de l'arrivant."""
+        if not self.calendar_endpoint:
+            return
+        try:
+            data, _ = await self._calendar('FindMeetingTimes', {
+                'attendeeEmails': [found.guest_mail], 'meetingDuration': f'PT{SLOT_MINUTES}M',
+                'startDateTime': start.astimezone(PARIS).strftime('%Y-%m-%dT09:00:00'),
+                'endDateTime': end.astimezone(PARIS).strftime('%Y-%m-%dT17:30:00'),
+                'timeZone': 'Romance Standard Time', 'maxCandidates': 20, 'isOrganizerOptional': False,
+                'returnSuggestionReasons': True})
+        except WorkIQConsentRequired:
+            raise
+        except (WorkIQUnavailable, httpx.HTTPError, ValueError) as exc:
+            logger.warning('calendar_find_failed: %s', exc)
+            return
+        found.suggested += _free_suggestions(data)
+        if found.suggested:
+            found.guest_calendar_read = True
+            found.sources.append(f"la disponibilité de {found.guest_name or 'l’arrivant'} (Outlook)")
+
+    async def invite(self, *, subject: str, html: str, start: datetime, end: datetime, attendee: tuple[str, str],
+                     location: str, transaction_id: str, endpoint: str = '') -> dict[str, Any]:
+        if self.calendar_endpoint:
+            return await self._calendar_invite(subject=subject, html=html, start=start, end=end, attendee=attendee,
+                                               location=location)
+        if endpoint in self.endpoints:
+            self.endpoint = endpoint
+        body = {'subject': subject, 'body': {'contentType': 'HTML', 'content': html},
+                'start': {'dateTime': start.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S'), 'timeZone': 'UTC'},
+                'end': {'dateTime': end.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S'), 'timeZone': 'UTC'},
+                'location': {'displayName': location}, 'showAs': 'busy', 'isReminderOn': True,
+                'reminderMinutesBeforeStart': 30, 'responseRequested': True, 'transactionId': transaction_id,
+                'attendees': [{'type': 'required', 'emailAddress': {'name': attendee[0], 'address': attendee[1]}}]}
+        try:
+            result = await self._call('create_entity', {'parentUrl': '/me/events',
+                                                        'jsonBody': json.dumps(body, ensure_ascii=False)})
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            raise WorkIQUncertain() from exc
+        status, error = result.get('statusCode'), str(result.get('error') or '')
+        if status == 400 and 'policy' in error.lower():
+            raise WorkIQPolicyDenied(error[:200])
+        event = result.get('data') if isinstance(result.get('data'), dict) else {}
+        if status != 201 or not event.get('id'):
+            if status in (400, 401, 403):
+                raise WorkIQUnavailable(f'create_{status}')
+            raise WorkIQUncertain()
+        return event
+
+    async def _calendar_invite(self, *, subject: str, html: str, start: datetime, end: datetime,
+                               attendee: tuple[str, str], location: str) -> dict[str, Any]:
+        """CreateEvent : l'événement est créé dans l'agenda de l'organisateur, Outlook envoie l'invitation."""
+        return await self.create_event(subject=subject, html=html, start=start, end=end, attendees=[attendee[1]],
+                                       location=location)
+
+    async def find_meeting_times(self, attendees: list[str], start: datetime, end: datetime, *,
+                                 minutes: int = SLOT_MINUTES) -> list[tuple[datetime, datetime]]:
+        """Lecture seule : créneaux où l'organisateur et tous les participants sont libres (Outlook)."""
+        if not self.calendar_endpoints:
+            raise WorkIQUnavailable('calendar_not_configured')
+        data, text = await self._calendar('FindMeetingTimes', {
+            'attendeeEmails': list(attendees), 'meetingDuration': f'PT{minutes}M',
+            'startDateTime': start.astimezone(PARIS).strftime('%Y-%m-%dT%H:%M:%S'),
+            'endDateTime': end.astimezone(PARIS).strftime('%Y-%m-%dT%H:%M:%S'),
+            'timeZone': 'Romance Standard Time', 'maxCandidates': 20, 'isOrganizerOptional': False,
+            'returnSuggestionReasons': True})
+        if not data and text:
+            raise WorkIQUnavailable('calendar_find_failed')
+        return _free_suggestions(data)
+
+    async def create_event(self, *, subject: str, start: datetime, end: datetime, attendees: list[str],
+                           html: str = '', location: str = '') -> dict[str, Any]:
+        """Écriture (après confirmation sur carte uniquement) : événement dans l'agenda de l'appelant."""
+        if not self.calendar_endpoints:
+            raise WorkIQUnavailable('calendar_not_configured')
+        try:
+            data, text = await self._calendar('CreateEvent', {
+                'subject': subject, 'attendeeEmails': list(attendees),
+                'startDateTime': start.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S'),
+                'endDateTime': end.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S'), 'timeZone': 'UTC',
+                'bodyContent': html, 'bodyContentType': 'HTML', 'location': location,
+                'isOnlineMeeting': False, 'allowNewTimeProposals': True}, mutation=True)
+        except WorkIQUnavailable:
+            raise
+        except (httpx.TimeoutException, httpx.TransportError) as exc:
+            raise WorkIQUncertain() from exc
+        if not data:
+            if 'policy' in text.lower() or 'denied' in text.lower():
+                raise WorkIQPolicyDenied(text[:200])
+            raise WorkIQUnavailable('calendar_create_failed')
+        if not data.get('id'):
+            raise WorkIQUncertain()
+        return data
+
+
+def personal_calendar_writer(scheduler: WorkIQScheduler, subject: str):
+    """Writer du parcours « Bloquer dans mon agenda » (CalendarWriter) adossé au serveur Agenda Work IQ."""
+    from .calendar_flow import CalendarConsentRequired, CalendarUnavailableBeforeWrite
+
+    async def write(*, start: str, end: str, transaction_id: str) -> str:  # noqa: ARG001 — verrou côté assistant
+        try:
+            event = await scheduler.block_personal(subject=subject, start=datetime.fromisoformat(start),
+                                                   end=datetime.fromisoformat(end))
+        except WorkIQConsentRequired as exc:
+            raise CalendarConsentRequired(exc.url) from None
+        except (WorkIQUnavailable, WorkIQPolicyDenied):
+            # Refus avant écriture (toolbox) ou refus explicite du serveur : aucun événement créé.
+            raise CalendarUnavailableBeforeWrite() from None
+        return str(event['id'])
+
+    return write
+
+
+def hosted_scheduler(endpoint: str, shared_calendars: tuple[str, ...] = (),
+                     calendar_endpoint: str = '') -> WorkIQScheduler:
+    """Agent hébergé : identité managée vers la toolbox + identifiant d'appel Foundry (contexte utilisateur)."""
+    import asyncio
+
+    from azure.ai.agentserver.core import get_request_context
+    from azure.identity import DefaultAzureCredential
+
+    # Même chaîne d'identité que le modèle et AI Search (identité de l'agent en hébergement).
+    credential = DefaultAzureCredential()
+
+    async def token() -> str:
+        return (await asyncio.to_thread(credential.get_token, 'https://ai.azure.com/.default')).token
+
+    def headers() -> dict[str, str]:
+        ctx = get_request_context()
+        if not ctx.call_id:
+            raise WorkIQUnavailable('no_call_context')
+        return ctx.platform_headers()
+
+    endpoints = tuple(e.strip() for e in endpoint.split(',') if e.strip())
+    return WorkIQScheduler(endpoints, token, headers=headers, shared_calendars=shared_calendars,
+                           calendar_endpoint=calendar_endpoint)

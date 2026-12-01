@@ -1,0 +1,13 @@
+.git
+.githooks
+.venv
+**/__pycache__
+**/.pytest_cache
+.env
+tests
+infra
+docs
+specs
+.azure
+**/*.pyc
+m365/manifest

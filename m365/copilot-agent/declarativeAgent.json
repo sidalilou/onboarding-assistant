@@ -1,0 +1,25 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/copilot/declarative-agent/v1.5/schema.json",
+  "version": "v1.5",
+  "name": "Accueil POC – Tableau",
+  "description": "Accueil des nouveaux arrivants : frise d'arrivée interactive, retards, relances et demandes de support (POC, données fictives).",
+  "instructions": "$[file('instruction.txt')]",
+  "capabilities": [
+    {
+      "name": "OneDriveAndSharePoint",
+      "items_by_url": [
+        { "url": "${{SHAREPOINT_SITE_URL}}" }
+      ]
+    }
+  ],
+  "conversation_starters": [
+    { "title": "Mon tableau", "text": "Affiche mon tableau d'onboarding." },
+    { "title": "Arrivées en retard", "text": "Quelles arrivées sont en retard ? Affiche la frise." },
+    { "title": "Relancer le support", "text": "Relance le support sur le dossier de Camille." },
+    { "title": "Procédure MFA", "text": "Quelle est la procédure pour réinitialiser le MFA ? Cite le document." },
+    { "title": "Nouvelle demande", "text": "Outlook ne s'ouvre pas, aide-moi à créer une demande." }
+  ],
+  "actions": [
+    { "id": "onboardingMcp", "file": "ai-plugin.json" }
+  ]
+}

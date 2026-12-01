@@ -1,0 +1,25 @@
+{
+  "type": "AdaptiveCard",
+  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+  "version": "1.5",
+  "body": [
+    { "type": "TextBlock", "text": "Brouillon de demande — non créée", "weight": "Bolder", "size": "Medium", "wrap": true },
+    { "type": "TextBlock", "text": "Vérifiez puis confirmez. Rien n'est envoyé au support avant votre confirmation.", "wrap": true, "isSubtle": true },
+    {
+      "type": "Input.ChoiceSet",
+      "id": "categoryId",
+      "label": "Catégorie",
+      "isRequired": true,
+      "value": "${categoryId}",
+      "choices": [
+        { "$data": "${categories}", "title": "${title}", "value": "${value}" }
+      ]
+    },
+    { "type": "Input.Text", "id": "title", "label": "Titre", "isRequired": true, "minLength": 3, "maxLength": 200, "value": "${title}" },
+    { "type": "Input.Text", "id": "description", "label": "Description", "isMultiline": true, "isRequired": true, "maxLength": 8000, "value": "${description}" }
+  ],
+  "actions": [
+    { "type": "Action.Submit", "title": "Confirmer la création", "style": "positive", "data": { "action": "confirm_ticket", "draftId": "${draftId}" } },
+    { "type": "Action.Submit", "title": "Annuler", "associatedInputs": "none", "data": { "action": "cancel_ticket", "draftId": "${draftId}" } }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.24/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.24",
+  "version": "${{VERSION}}",
+  "id": "${{COPILOT_APP_ID}}",
+  "developer": {
+    "name": "POC",
+    "websiteUrl": "https://www.microsoft.com",
+    "privacyUrl": "https://privacy.microsoft.com",
+    "termsOfUseUrl": "https://www.microsoft.com/servicesagreement"
+  },
+  "name": {
+    "short": "Accueil POC (Copilot)",
+    "full": "Accueil des nouveaux arrivants dans Microsoft 365 Copilot (POC)"
+  },
+  "description": {
+    "short": "Frise d'arrivée, retards, relances et demandes, en interactif dans Copilot.",
+    "full": "Agent déclaratif Microsoft 365 Copilot du POC d'accueil : tableau interactif adapté au profil (RH, technicien, nouvel arrivant), frise d'avancement avec échéances, relance du support, signalement de retard et demande de support confirmée. Mêmes données et mêmes notifications Teams que l'assistant Teams. Données de démonstration uniquement."
+  },
+  "icons": {
+    "color": "color.png",
+    "outline": "outline.png"
+  },
+  "accentColor": "#1F4E79",
+  "composeExtensions": [],
+  "copilotAgents": {
+    "declarativeAgents": [
+      {
+        "id": "accueilPoc",
+        "file": "declarativeAgent.json"
+      }
+    ]
+  },
+  "permissions": ["identity"],
+  "validDomains": []
+}

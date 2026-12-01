@@ -1,0 +1,70 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/teams/v1.21/MicrosoftTeams.schema.json",
+  "manifestVersion": "1.21",
+  "version": "0.1.0",
+  "id": "${{TEAMS_APP_ID}}",
+  "developer": {
+    "name": "POC",
+    "websiteUrl": "${{DEVELOPER_WEBSITE_URL}}",
+    "privacyUrl": "${{PRIVACY_URL}}",
+    "termsOfUseUrl": "${{TERMS_OF_USE_URL}}"
+  },
+  "name": {
+    "short": "Accueil POC",
+    "full": "Assistant d'accueil des nouveaux arrivants (POC)"
+  },
+  "description": {
+    "short": "Suivez votre arrivée et obtenez de l'aide pour votre poste.",
+    "full": "Assistant d'accueil des nouveaux arrivants : avancement réel de votre dossier d'arrivée, réponses sourcées, qualification d'une demande avec brouillon à confirmer, suivi de vos demandes et créneau proposé pour la remise de votre poste de travail. Données de démonstration uniquement (POC)."
+  },
+  "icons": {
+    "color": "color.png",
+    "outline": "outline.png"
+  },
+  "accentColor": "#1F4E79",
+  "bots": [
+    {
+      "botId": "${{BOT_ID}}",
+      "scopes": ["personal"],
+      "supportsFiles": false,
+      "isNotificationOnly": false,
+      "commandLists": [
+        {
+          "scopes": ["personal"],
+          "commands": [
+            {
+              "title": "Où en est mon arrivée ?",
+              "description": "Affiche l'avancement réel de votre dossier et la prochaine étape."
+            },
+            {
+              "title": "Que dois-je préparer ?",
+              "description": "Liste ce qu'il faut préparer pour le premier jour, avec les sources."
+            },
+            {
+              "title": "J'ai besoin d'aide",
+              "description": "Décrivez votre besoin : un brouillon de demande vous sera proposé."
+            },
+            {
+              "title": "Suivre ma demande",
+              "description": "Affiche le statut de vos demandes en cours."
+            },
+            {
+              "title": "Remise de mon PC",
+              "description": "Affiche le créneau proposé pour la remise de votre poste."
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "copilotAgents": {
+    "customEngineAgents": [
+      {
+        "type": "bot",
+        "id": "${{BOT_ID}}"
+      }
+    ]
+  },
+  "permissions": ["identity", "messageTeamMembers"],
+  "validDomains": []
+}

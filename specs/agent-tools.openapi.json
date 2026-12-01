@@ -1,0 +1,1042 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "POC ticketing - collaborator tools for the assistant",
+    "version": "0.1.0-pilot",
+    "description": "Subset of the pilot ticketing API exposed to the employee-facing assistant. Technician operations, support views and internal comments are deliberately absent. Identity is always derived server-side; the assistant never sends a user id."
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8080",
+      "description": "Loopback on the on-prem pilot host only; not reachable from Azure yet."
+    }
+  ],
+  "x-max-request-body-bytes": 65536,
+  "x-api-request-limit": "100 requests per minute per authenticated Windows identity",
+  "paths": {
+    "/api/me": {
+      "get": {
+        "operationId": "session",
+        "summary": "Session and capabilities",
+        "description": "Verified IIS identity is mapped to an active application user. Establishes the antiforgery cookie and returns its paired token. No request-supplied actor is trusted.",
+        "x-required-application-role": "provisioned active pilot user",
+        "responses": {
+          "200": {
+            "description": "Operation completed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserSession"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input, CSRF token, or unsupported workflow change"
+          },
+          "401": {
+            "description": "Windows sign-in required"
+          },
+          "403": {
+            "description": "Account not provisioned or role not permitted"
+          },
+          "404": {
+            "description": "Request not found or outside the user's scope"
+          },
+          "409": {
+            "description": "Stale version or idempotency key reused with another payload"
+          },
+          "413": {
+            "description": "Body too large; IIS can instead return native 404.13"
+          },
+          "429": {
+            "description": "Rate limit reached; inspect Retry-After"
+          },
+          "503": {
+            "description": "Service/database unavailable"
+          }
+        },
+        "security": [
+          {
+            "WindowsAuthentication": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/UserObjectId"
+          }
+        ]
+      }
+    },
+    "/api/categories": {
+      "get": {
+        "operationId": "categories",
+        "summary": "Active service catalogue",
+        "description": "Starter categories remain pilot proposals.",
+        "x-required-application-role": "provisioned active pilot user",
+        "responses": {
+          "200": {
+            "description": "Operation completed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Category"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input, CSRF token, or unsupported workflow change"
+          },
+          "401": {
+            "description": "Windows sign-in required"
+          },
+          "403": {
+            "description": "Account not provisioned or role not permitted"
+          },
+          "404": {
+            "description": "Request not found or outside the user's scope"
+          },
+          "409": {
+            "description": "Stale version or idempotency key reused with another payload"
+          },
+          "413": {
+            "description": "Body too large; IIS can instead return native 404.13"
+          },
+          "429": {
+            "description": "Rate limit reached; inspect Retry-After"
+          },
+          "503": {
+            "description": "Service/database unavailable"
+          }
+        },
+        "security": [
+          {
+            "WindowsAuthentication": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/UserObjectId"
+          }
+        ]
+      }
+    },
+    "/api/tickets": {
+      "get": {
+        "operationId": "tickets",
+        "summary": "Authorized request list",
+        "description": "Employee mode returns own requester/beneficiary tickets. Support mode returns permitted team/unassigned/owned tickets. Limit 150, newest active records first.",
+        "x-required-application-role": "provisioned active pilot user",
+        "responses": {
+          "200": {
+            "description": "Operation completed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TicketRow"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input, CSRF token, or unsupported workflow change"
+          },
+          "401": {
+            "description": "Windows sign-in required"
+          },
+          "403": {
+            "description": "Account not provisioned or role not permitted"
+          },
+          "404": {
+            "description": "Request not found or outside the user's scope"
+          },
+          "409": {
+            "description": "Stale version or idempotency key reused with another payload"
+          },
+          "413": {
+            "description": "Body too large; IIS can instead return native 404.13"
+          },
+          "429": {
+            "description": "Rate limit reached; inspect Retry-After"
+          },
+          "503": {
+            "description": "Service/database unavailable"
+          }
+        },
+        "security": [
+          {
+            "WindowsAuthentication": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/UserObjectId"
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Case-insensitive substring across title, reference and requester; at most 100 characters. Up to 150 rows returned.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "operationId": "createRequest",
+        "summary": "Create a request",
+        "description": "Requester and actor are derived from the signed-in identity. The onboarding category uses the dedicated intake instead.",
+        "x-required-application-role": "provisioned active pilot user",
+        "responses": {
+          "201": {
+            "description": "Operation completed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input, CSRF token, or unsupported workflow change"
+          },
+          "401": {
+            "description": "Windows sign-in required"
+          },
+          "403": {
+            "description": "Account not provisioned or role not permitted"
+          },
+          "404": {
+            "description": "Request not found or outside the user's scope"
+          },
+          "409": {
+            "description": "Stale version or idempotency key reused with another payload"
+          },
+          "413": {
+            "description": "Body too large; IIS can instead return native 404.13"
+          },
+          "429": {
+            "description": "Rate limit reached; inspect Retry-After"
+          },
+          "503": {
+            "description": "Service/database unavailable"
+          },
+          "200": {
+            "description": "Previously created request returned for the same idempotency key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreateResult"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "WindowsAuthentication": [],
+            "AntiforgeryHeader": [],
+            "AntiforgeryCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/UserObjectId"
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Client-generated UUID. Reuse the same key only for an identical retried creation.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateRequest"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tickets/{id}": {
+      "get": {
+        "operationId": "ticket",
+        "summary": "Request details",
+        "description": "Internal comments/audit visibility and assistant summary are excluded from employee mode, even for a user who also has a support role.",
+        "x-required-application-role": "provisioned active pilot user",
+        "responses": {
+          "200": {
+            "description": "Operation completed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TicketDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid input, CSRF token, or unsupported workflow change"
+          },
+          "401": {
+            "description": "Windows sign-in required"
+          },
+          "403": {
+            "description": "Account not provisioned or role not permitted"
+          },
+          "404": {
+            "description": "Request not found or outside the user's scope"
+          },
+          "409": {
+            "description": "Stale version or idempotency key reused with another payload"
+          },
+          "413": {
+            "description": "Body too large; IIS can instead return native 404.13"
+          },
+          "429": {
+            "description": "Rate limit reached; inspect Retry-After"
+          },
+          "503": {
+            "description": "Service/database unavailable"
+          }
+        },
+        "security": [
+          {
+            "WindowsAuthentication": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/UserObjectId"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Record UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ]
+      }
+    },
+    "/api/tickets/{id}/comments": {
+      "post": {
+        "operationId": "comment",
+        "summary": "Add a reply or internal note",
+        "description": "Internal=true requires support=true and an authorized support role. Public replies remain visible to requester/beneficiary.",
+        "x-required-application-role": "provisioned active pilot user",
+        "responses": {
+          "204": {
+            "description": "Operation completed"
+          },
+          "400": {
+            "description": "Invalid input, CSRF token, or unsupported workflow change"
+          },
+          "401": {
+            "description": "Windows sign-in required"
+          },
+          "403": {
+            "description": "Account not provisioned or role not permitted"
+          },
+          "404": {
+            "description": "Request not found or outside the user's scope"
+          },
+          "409": {
+            "description": "Stale version or idempotency key reused with another payload"
+          },
+          "413": {
+            "description": "Body too large; IIS can instead return native 404.13"
+          },
+          "429": {
+            "description": "Rate limit reached; inspect Retry-After"
+          },
+          "503": {
+            "description": "Service/database unavailable"
+          }
+        },
+        "security": [
+          {
+            "WindowsAuthentication": [],
+            "AntiforgeryHeader": [],
+            "AntiforgeryCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/UserObjectId"
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Record UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddComment"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "UserSession": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "canSupport": {
+            "type": "boolean"
+          },
+          "canDeclareArrival": {
+            "type": "boolean"
+          },
+          "csrfToken": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "roles",
+          "canSupport",
+          "canDeclareArrival",
+          "csrfToken"
+        ]
+      },
+      "Category": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "code": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "code",
+          "label",
+          "kind"
+        ]
+      },
+      "TicketRow": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reference": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "priority": {
+            "type": "string"
+          },
+          "requesterId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "beneficiaryId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "teamId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "assigneeId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "requester": {
+            "type": "string"
+          },
+          "assignee": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "version": {
+            "type": [
+              "string",
+              "integer"
+            ],
+            "pattern": "^-?(?:0|[1-9]\\d*)$"
+          },
+          "category": {
+            "type": "string"
+          },
+          "done": {
+            "type": [
+              "string",
+              "integer"
+            ],
+            "pattern": "^-?(?:0|[1-9]\\d*)$"
+          },
+          "total": {
+            "type": [
+              "string",
+              "integer"
+            ],
+            "pattern": "^-?(?:0|[1-9]\\d*)$"
+          },
+          "arrivalDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          }
+        },
+        "required": [
+          "id",
+          "reference",
+          "title",
+          "kind",
+          "status",
+          "priority",
+          "requesterId",
+          "beneficiaryId",
+          "teamId",
+          "assigneeId",
+          "requester",
+          "assignee",
+          "createdAt",
+          "updatedAt",
+          "version",
+          "category",
+          "done",
+          "total",
+          "arrivalDate"
+        ]
+      },
+      "TicketDetail": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "ticket": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "reference": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string"
+              },
+              "priority": {
+                "type": "string"
+              },
+              "requesterId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "beneficiaryId": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "teamId": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "uuid"
+              },
+              "assigneeId": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "uuid"
+              },
+              "requester": {
+                "type": "string"
+              },
+              "assignee": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "createdAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "updatedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "integer"
+                ],
+                "pattern": "^-?(?:0|[1-9]\\d*)$"
+              },
+              "category": {
+                "type": "string"
+              },
+              "done": {
+                "type": [
+                  "string",
+                  "integer"
+                ],
+                "pattern": "^-?(?:0|[1-9]\\d*)$"
+              },
+              "total": {
+                "type": [
+                  "string",
+                  "integer"
+                ],
+                "pattern": "^-?(?:0|[1-9]\\d*)$"
+              },
+              "arrivalDate": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date"
+              }
+            },
+            "required": [
+              "id",
+              "reference",
+              "title",
+              "kind",
+              "status",
+              "priority",
+              "requesterId",
+              "beneficiaryId",
+              "teamId",
+              "assigneeId",
+              "requester",
+              "assignee",
+              "createdAt",
+              "updatedAt",
+              "version",
+              "category",
+              "done",
+              "total",
+              "arrivalDate"
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "assistantSummary": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "onboarding": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid"
+              },
+              "name": {
+                "type": "string"
+              },
+              "arrivalDate": {
+                "type": "string",
+                "format": "date"
+              },
+              "department": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "location": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "status": {
+                "type": "string"
+              },
+              "version": {
+                "type": [
+                  "string",
+                  "integer"
+                ],
+                "pattern": "^-?(?:0|[1-9]\\d*)$"
+              },
+              "handoverStartAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              },
+              "handoverEndAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              },
+              "handoverStatus": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "arrivalDate",
+              "department",
+              "location",
+              "status",
+              "version",
+              "handoverStartAt",
+              "handoverEndAt",
+              "handoverStatus"
+            ]
+          },
+          "tasks": {
+            "type": "array",
+            "items": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "key": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "position": {
+                  "type": [
+                    "string",
+                    "integer"
+                  ],
+                  "pattern": "^-?(?:0|[1-9]\\d*)$"
+                },
+                "required": {
+                  "type": "boolean"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "completedAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "version": {
+                  "type": [
+                    "string",
+                    "integer"
+                  ],
+                  "pattern": "^-?(?:0|[1-9]\\d*)$"
+                }
+              },
+              "required": [
+                "id",
+                "key",
+                "label",
+                "position",
+                "required",
+                "status",
+                "completedAt",
+                "version"
+              ]
+            }
+          },
+          "comments": {
+            "type": "array",
+            "items": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "author": {
+                  "type": "string"
+                },
+                "visibility": {
+                  "type": "string"
+                },
+                "body": {
+                  "type": "string"
+                },
+                "createdAt": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "id",
+                "author",
+                "visibility",
+                "body",
+                "createdAt"
+              ]
+            }
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "id": {
+                  "type": [
+                    "string",
+                    "integer"
+                  ],
+                  "pattern": "^-?(?:0|[1-9]\\d*)$"
+                },
+                "type": {
+                  "type": "string"
+                },
+                "visibility": {
+                  "type": "string"
+                },
+                "actor": {
+                  "type": "string"
+                },
+                "at": {
+                  "type": "string",
+                  "format": "date-time"
+                }
+              },
+              "required": [
+                "id",
+                "type",
+                "visibility",
+                "actor",
+                "at"
+              ]
+            }
+          }
+        },
+        "required": [
+          "ticket",
+          "description",
+          "assistantSummary",
+          "onboarding",
+          "tasks",
+          "comments",
+          "events"
+        ]
+      },
+      "CreateRequest": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "categoryId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 200
+          },
+          "description": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8000
+          }
+        },
+        "required": [
+          "categoryId",
+          "title",
+          "description"
+        ]
+      },
+      "CreateResult": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "reference": {
+            "type": "string"
+          },
+          "replayed": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "id",
+          "reference"
+        ]
+      },
+      "AddComment": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "body": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 8000
+          }
+        },
+        "required": [
+          "body"
+        ]
+      }
+    },
+    "securitySchemes": {
+      "WindowsAuthentication": {
+        "type": "http",
+        "scheme": "Negotiate",
+        "description": "IIS Windows authentication. Application uses the verified Windows SID; this contract does not accept an actor/user ID as authentication."
+      },
+      "AntiforgeryHeader": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-CSRF-TOKEN",
+        "description": "Use csrfToken returned by GET /api/me in the same user session."
+      },
+      "AntiforgeryCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "poc-csrf",
+        "description": "Retain the paired HttpOnly cookie set by GET /api/me."
+      }
+    },
+    "parameters": {
+      "UserObjectId": {
+        "name": "X-User-Object-Id",
+        "in": "header",
+        "required": true,
+        "description": "PROVISOIRE (ADR-002). objectId Entra (aadObjectId) de l'utilisateur Teams, lu dans l'Activity authentifiée. Ajouté côté serveur par l'agent, jamais par le modèle ni depuis les données d'une carte. En phase 2, APIM le retire et le remplace par les en-têtes signés X-Gateway-* (ADR-004).",
+        "schema": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "x-poc-provisional": true
+      }
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+  "type": "AdaptiveCard",
+  "version": "1.5",
+  "msteams": { "width": "Full" },
+  "body": [
+    { "type": "TextBlock", "text": "Questions fréquentes", "weight": "Bolder", "size": "Medium", "wrap": true },
+    { "type": "TextBlock", "text": "Réponses issues de la documentation validée, avec la source.", "isSubtle": true, "size": "Small", "wrap": true, "spacing": "None" },
+    {
+      "type": "ActionSet",
+      "$data": "${topics}",
+      "spacing": "Small",
+      "actions": [
+        { "type": "Action.Submit", "title": "${topic}", "data": { "action": "faq", "topic": "${topic}" } }
+      ]
+    }
+  ]
+}

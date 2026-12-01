@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Aperçu du widget Copilot (hôte MCP Apps simulé)</title>
+<style>
+  body { font-family: "Segoe UI", sans-serif; margin: 16px; background: #f0f0f0; }
+  .bar { margin-bottom: 8px; display: flex; gap: 8px; align-items: center; }
+  iframe { width: 760px; border: 1px solid #d1d1d1; border-radius: 12px; background: #fff; height: 600px; }
+  #log { font: 12px Consolas, monospace; white-space: pre-wrap; max-width: 760px; color: #444; }
+</style>
+</head>
+<body>
+<!-- Outil de développement : `python -m http.server` à la racine du dépôt, puis /tools/widget-preview.html?profil=hr -->
+<div class="bar">Profil :
+  <a href="?profil=hr">RH</a> · <a href="?profil=support">Technicien</a> · <a href="?profil=collaborator">Nouvel arrivant</a>
+</div>
+<iframe id="view" src="../mcp-server/onboarding_mcp/web/tableau.html" title="Widget"></iframe>
+<div id="log"></div>
+<script>
+  const profile = new URLSearchParams(location.search).get("profil") || "hr";
+  const steps = (states) => [["declared", "Déclaration RH", "13/11"], ["account", "Création du compte", "avant le 04/12"],
+    ["hardware", "Préparation du matériel", "avant le 06/12"], ["software", "Installation des logiciels", "avant le 08/12"],
+    ["charter", "Signature de la charte informatique", "avant le 10/12"], ["pc_handover", "Remise du PC", "avant le 11/12"],
+    ["arrival", "Arrivée", "11/12"]].map(([key, label, when], i) => ({ key, label, when, state: states[i],
+      note: states[i] === "signalled" ? "Matériel en rupture ou en livraison (livraison jeudi)" : "" }));
+  const camille = { id: "c1", reference: "POC-0001", name: "Camille", arrivalLabel: "vendredi 11 décembre 2026", countdown: "J-14",
+    done: 1, total: 5, late: true, summary: "⚠️ En retard : Préparation du matériel — Matériel en rupture ou en livraison (livraison jeudi)",
+    currentStep: "Préparation du matériel", location: "Site fictif - bâtiment A",
+    milestones: steps(["done", "done", "signalled", "todo", "todo", "todo", "todo"]),
+    updates: [{ at: "27/11 14:02", body: "⚠️ Retard signalé · Préparation du matériel : Matériel en rupture ou en livraison (livraison jeudi)" }] };
+  const jordan = { id: "j1", reference: "POC-12", name: "Jordan Martin", arrivalLabel: "mardi 5 janvier 2027", countdown: "J-39",
+    done: 0, total: 5, late: false, summary: "🟢 Dans les temps.", currentStep: "Création du compte",
+    milestones: steps(["done", "current", "todo", "todo", "todo", "todo", "todo"]), updates: [] };
+  const data = {
+    hr: { profile: "hr", space: "Espace RH", user: "RH POC", arrivals: [camille, jordan], requests: [],
+          can: { follow: true, delay: false, request: false } },
+    support: { profile: "support", space: "Espace technicien", user: "Support POC", arrivals: [camille, jordan],
+               requests: [{ id: "r1", reference: "POC-13", title: "Outlook ne s'ouvre pas", category: "Poste de travail",
+                            requester: "Camille", status: "Nouvelle", updated: "27/11 13:40" }],
+               delayReasons: [{ code: "stock", label: "Matériel en rupture ou en livraison" }, { code: "account", label: "Compte en attente (annuaire)" },
+                              { code: "licence", label: "Licence ou logiciel en attente" }, { code: "other", label: "Autre" }],
+               can: { follow: false, delay: true, request: false } },
+    collaborator: { profile: "collaborator", space: "Mon arrivée", user: "Camille", arrivals: [camille],
+                    requests: [{ id: "r1", reference: "POC-13", title: "Outlook ne s'ouvre pas", category: "Poste de travail", status: "Nouvelle", updated: "27/11 13:40" }],
+                    categories: [{ code: "WORKSTATION", label: "Poste de travail" }, { code: "HARDWARE", label: "Matériel" }, { code: "QUESTION", label: "Question / information" }],
+                    can: { follow: false, delay: false, request: true } },
+  }[profile];
+  const frame = document.getElementById("view");
+  const log = (m) => { document.getElementById("log").textContent += m + "\n"; };
+  const reply = (id, result) => frame.contentWindow.postMessage({ jsonrpc: "2.0", id, result }, "*");
+  window.addEventListener("message", (e) => {
+    const m = e.data; if (!m || m.jsonrpc !== "2.0") return;
+    log("← " + m.method + (m.params && m.params.name ? " " + m.params.name : ""));
+    if (m.method === "ui/initialize") reply(m.id, { protocolVersion: "2026-01-26", hostInfo: { name: "aperçu" },
+      hostCapabilities: { serverTools: {} }, hostContext: { theme: "light", displayMode: "inline" } });
+    if (m.method === "ui/notifications/initialized") frame.contentWindow.postMessage({ jsonrpc: "2.0",
+      method: "ui/notifications/tool-result", params: { content: [{ type: "text", text: "tableau" }], structuredContent: data } }, "*");
+    if (m.method === "ui/notifications/size-changed" && m.params.height) frame.style.height = m.params.height + 2 + "px";
+    if (m.method === "tools/call") {
+      const n = m.params.name, a = m.params.arguments;
+      log("   arguments " + JSON.stringify(a));
+      const results = { relancer_support: { status: "envoyee", reference: a.dossier, technicianNotified: true },
+        signaler_retard: { status: "signale", reference: a.dossier, step: "Préparation du matériel", hrNotified: true },
+        creer_demande: { status: "creee", reference: "POC-14" }, tableau_onboarding: data };
+      setTimeout(() => reply(m.id, { content: [{ type: "text", text: "ok" }], structuredContent: results[n] }), 300);
+    }
+  });
+</script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+{
+  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+  "type": "AdaptiveCard", "version": "1.5", "msteams": {"width": "Full"},
+  "body": [
+    {"type":"TextBlock","text":"Brouillon Outlook · ${subject}","weight":"Bolder","wrap":true},
+    {"type":"TextBlock","text":"${when}","wrap":true},
+    {"type":"TextBlock","text":"Vérifiez votre compte et le créneau dans Outlook, puis choisissez Enregistrer. Sans cet enregistrement, rien n’est ajouté. Aucun invité ; aucune modification du dossier ni validation auprès du support.","wrap":true}
+  ],
+  "actions": [{"type":"Action.OpenUrl","title":"Ouvrir le brouillon dans Outlook","url":"${composeUrl}"}]
+}

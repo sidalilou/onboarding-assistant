@@ -1,0 +1,55 @@
+{
+  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+  "type": "AdaptiveCard",
+  "version": "1.5",
+  "msteams": { "width": "Full" },
+  "body": [
+    {
+      "type": "ColumnSet",
+      "columns": [
+        { "type": "Column", "width": "stretch", "items": [
+          { "type": "TextBlock", "text": "Votre arrivée — dossier ${reference}", "weight": "Bolder", "size": "Medium", "wrap": true },
+          { "type": "TextBlock", "text": "${statusLabel} · mis à jour ${updatedAtLabel}", "isSubtle": true, "size": "Small", "spacing": "None", "wrap": true }
+        ] },
+        { "type": "Column", "width": "auto", "verticalContentAlignment": "Center", "items": [
+          { "type": "TextBlock", "text": "${done}/${total}", "size": "ExtraLarge", "weight": "Bolder", "color": "Accent" }
+        ] }
+      ]
+    },
+    { "type": "TextBlock", "text": "${progressBar}", "spacing": "Small", "wrap": true },
+    {
+      "type": "FactSet",
+      "facts": [
+        { "title": "Arrivée", "value": "${arrivalDateLabel}" },
+        { "title": "Lieu", "value": "${locationLabel}" }
+      ]
+    },
+    { "type": "TextBlock", "text": "Étapes", "weight": "Bolder", "spacing": "Medium" },
+    {
+      "type": "Container",
+      "$data": "${tasks}",
+      "spacing": "None",
+      "items": [
+        { "type": "TextBlock", "$when": "${state == 'done'}", "text": "✅ ${label}", "wrap": true, "spacing": "Small" },
+        { "type": "TextBlock", "$when": "${state == 'in_progress'}", "text": "⏳ **${label}** — en cours", "wrap": true, "spacing": "Small" },
+        { "type": "TextBlock", "$when": "${state == 'todo'}", "text": "⬜ ${label}", "wrap": true, "isSubtle": true, "spacing": "Small" }
+      ]
+    },
+    {
+      "type": "Container",
+      "style": "emphasis",
+      "spacing": "Medium",
+      "items": [
+        { "type": "TextBlock", "text": "👉 Prochaine étape", "weight": "Bolder" },
+        { "type": "TextBlock", "text": "${nextStepLabel}", "wrap": true, "spacing": "None" }
+      ]
+    },
+    { "type": "TextBlock", "text": "Lu en temps réel dans votre dossier. Rien n'est modifié par cet affichage.", "isSubtle": true, "size": "Small", "wrap": true, "spacing": "Medium" }
+  ],
+  "actions": [
+    { "type": "Action.Submit", "title": "🔄 Actualiser", "data": { "action": "show_progress" } },
+    { "type": "Action.Submit", "title": "💻 Remise du PC", "data": { "action": "show_handover" } },
+    { "type": "Action.Submit", "title": "📋 Mes demandes", "data": { "action": "list_tickets" } },
+    { "type": "Action.Submit", "title": "🆘 J'ai besoin d'aide", "data": { "action": "start_request" } }
+  ]
+}

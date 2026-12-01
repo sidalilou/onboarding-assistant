@@ -1,0 +1,54 @@
+{
+  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+  "type": "AdaptiveCard",
+  "version": "1.5",
+  "msteams": { "width": "Full" },
+  "body": [
+    {
+      "type": "TextBlock",
+      "text": "Commentaire à ajouter — à confirmer",
+      "weight": "Bolder",
+      "size": "Medium",
+      "wrap": true
+    },
+    {
+      "type": "FactSet",
+      "facts": [
+        { "title": "Demande", "value": "${ticketReference}" },
+        { "title": "Objet", "value": "${ticketTitle}" }
+      ]
+    },
+    {
+      "type": "TextBlock",
+      "text": "Ce commentaire sera visible par l'équipe support. Vous pouvez le modifier avant de confirmer.",
+      "isSubtle": true,
+      "wrap": true,
+      "size": "Small"
+    },
+    {
+      "type": "Input.Text",
+      "id": "body",
+      "label": "Commentaire",
+      "isMultiline": true,
+      "isRequired": true,
+      "maxLength": 8000,
+      "value": "${body}",
+      "errorMessage": "Le commentaire ne peut pas être vide (8000 caractères au maximum)."
+    }
+  ],
+  "actions": [
+    {
+      "type": "Action.Submit",
+      "title": "Confirmer l'ajout",
+      "style": "positive",
+      "associatedInputs": "auto",
+      "data": { "action": "confirm_comment", "draftId": "${draftId}" }
+    },
+    {
+      "type": "Action.Submit",
+      "title": "Annuler",
+      "associatedInputs": "none",
+      "data": { "action": "cancel_comment", "draftId": "${draftId}" }
+    }
+  ]
+}

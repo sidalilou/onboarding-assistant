@@ -1,0 +1,63 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/copilot/plugin/v2.4/schema.json",
+  "schema_version": "v2.4",
+  "name_for_human": "Accueil POC",
+  "description_for_human": "Tableau d'onboarding interactif, relances, retards et demandes de support (POC).",
+  "contact_email": "poc@example.com",
+  "namespace": "accueil",
+  "functions": [
+    {
+      "name": "tableau_onboarding",
+      "description": "Affiche le tableau interactif d'onboarding adapté au profil (frise des arrivées, retards, file support, demandes)."
+    },
+    {
+      "name": "relancer_support",
+      "description": "RH : relance le support sur un dossier d'arrivée. Brouillon avec confirme=false, envoi avec confirme=true après accord explicite.",
+      "capabilities": {
+        "confirmation": {
+          "type": "AdaptiveCard",
+          "title": "Relancer le support",
+          "body": "Envoyer la relance sur **{{function.parameters.dossier}}** : {{function.parameters.message}}"
+        }
+      }
+    },
+    {
+      "name": "signaler_retard",
+      "description": "Technicien : signale un retard sur l'étape en cours d'un dossier d'arrivée (motif stock, account, licence ou other). Les RH sont prévenues dans Teams.",
+      "capabilities": {
+        "confirmation": {
+          "type": "AdaptiveCard",
+          "title": "Signaler un retard",
+          "body": "Signaler un retard sur **{{function.parameters.dossier}}** (motif : {{function.parameters.motif}})"
+        }
+      }
+    },
+    {
+      "name": "creer_demande",
+      "description": "Crée une demande de support au nom de l'utilisateur. Brouillon avec confirme=false ; création avec confirme=true après accord explicite.",
+      "capabilities": {
+        "confirmation": {
+          "type": "AdaptiveCard",
+          "title": "Créer la demande",
+          "body": "Créer la demande **{{function.parameters.titre}}** ({{function.parameters.categorie_code}})"
+        }
+      }
+    }
+  ],
+  "runtimes": [
+    {
+      "type": "RemoteMCPServer",
+      "spec": {
+        "url": "${{MCP_SERVER_URL}}",
+        "mcp_tool_description": {
+          "file": "mcp-tools.json"
+        }
+      },
+      "auth": {
+        "type": "OAuthPluginVault",
+        "reference_id": "${{OAUTH_REFERENCE_ID}}"
+      },
+      "run_for_functions": ["tableau_onboarding", "relancer_support", "signaler_retard", "creer_demande"]
+    }
+  ]
+}

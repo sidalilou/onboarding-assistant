@@ -1,0 +1,45 @@
+{
+  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+  "type": "AdaptiveCard",
+  "version": "1.5",
+  "msteams": { "width": "Full" },
+  "body": [
+    {
+      "type": "TextBlock",
+      "text": "✅ Demande créée",
+      "weight": "Bolder",
+      "size": "Medium",
+      "color": "Good"
+    },
+    {
+      "type": "FactSet",
+      "facts": [
+        { "title": "Référence", "value": "${reference}" },
+        { "title": "Titre", "value": "${title}" },
+        { "title": "Catégorie", "value": "${categoryName}" },
+        { "title": "Statut", "value": "${statusLabel}" },
+        { "title": "Créée le", "value": "${createdAtLabel}" }
+      ]
+    },
+    {
+      "type": "TextBlock",
+      "text": "Cette demande existait déjà : aucune création en double.",
+      "isSubtle": true,
+      "wrap": true,
+      "$when": "${replayed == true}"
+    },
+    {
+      "type": "TextBlock",
+      "text": "Conservez la référence ${reference} pour suivre votre demande. Demandez-moi « Suivre ma demande » à tout moment.",
+      "wrap": true,
+      "spacing": "Medium"
+    }
+  ],
+  "actions": [
+    {
+      "type": "Action.Submit",
+      "title": "Suivre cette demande",
+      "data": { "action": "track_ticket", "ticketId": "${id}", "ticketReference": "${reference}" }
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "draftId": "draft-7f3c2a",
+  "categoryId": "cat-access",
+  "categories": [
+    { "value": "cat-access", "title": "Accès et comptes" },
+    { "value": "cat-hardware", "title": "Matériel" },
+    { "value": "cat-software", "title": "Logiciels" },
+    { "value": "cat-other", "title": "Autre" }
+  ],
+  "title": "Accès à l'espace documentaire de l'équipe",
+  "description": "Je viens d'arriver (dossier POC-10) et je n'ai pas encore accès à l'espace documentaire de mon équipe. Pouvez-vous ouvrir l'accès en lecture ?"
+}

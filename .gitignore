@@ -1,0 +1,25 @@
+__pycache__/
+*.pyc
+.venv/
+.env
+.env.*
+!.env.example
+.pytest_cache/
+.ruff_cache/
+.azure/
+*.log
+# Never store the client's original documents
+private/
+*.pdf
+
+# Généré par azd deploy (paquet Teams propre à l'environnement)
+appPackage.zip
+.appPackage.zip.azd-generated
+TEAMS_APP_SETUP.md
+
+# Liens SharePoint propres au tenant (modèle : knowledge/sharepoint-links.example.json)
+knowledge/sharepoint-links.json
+
+# Local tooling and generated artifacts
+*.zip
+.playwright-mcp/

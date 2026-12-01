@@ -1,0 +1,34 @@
+{
+  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+  "type": "AdaptiveCard",
+  "version": "1.5",
+  "msteams": { "width": "Full" },
+  "body": [
+    { "type": "TextBlock", "text": "Demande ${reference}", "weight": "Bolder", "size": "Medium", "wrap": true },
+    { "type": "TextBlock", "text": "${title}", "wrap": true, "spacing": "None" },
+    {
+      "type": "FactSet",
+      "facts": [
+        { "title": "Statut", "value": "${statusLabel}" },
+        { "title": "Catégorie", "value": "${category}" },
+        { "title": "Mis à jour", "value": "${updatedAtLabel}" }
+      ]
+    },
+    { "type": "TextBlock", "text": "Échanges avec le support", "weight": "Bolder", "spacing": "Medium", "$when": "${hasComments}" },
+    {
+      "type": "Container",
+      "$data": "${publicComments}",
+      "style": "emphasis",
+      "spacing": "Small",
+      "items": [
+        { "type": "TextBlock", "text": "${body}", "wrap": true },
+        { "type": "TextBlock", "text": "${author} · ${createdAtLabel}", "isSubtle": true, "size": "Small", "spacing": "None", "wrap": true }
+      ]
+    },
+    { "type": "TextBlock", "text": "Aucun échange pour l'instant.", "isSubtle": true, "wrap": true, "$when": "${!hasComments}" }
+  ],
+  "actions": [
+    { "type": "Action.Submit", "title": "Actualiser", "data": { "action": "track_ticket", "ticketReference": "${reference}" } },
+    { "type": "Action.Submit", "title": "Toutes mes demandes", "data": { "action": "list_tickets" } }
+  ]
+}
