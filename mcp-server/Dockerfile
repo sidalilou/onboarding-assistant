@@ -1,7 +1,7 @@
 # Serveur MCP passerelle ITSM (Azure Container Apps). Contexte de build : racine du dépôt.
 #   az acr build -r <acr> -t onboarding-mcp:v1 -f mcp-server/Dockerfile .
 # Image de base épinglée (version + empreinte) ; à mettre à jour avec les correctifs Debian/Python.
-FROM python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+FROM python:3.15.2-slim-trixie@sha256:08a4c22c92b79ec821a7ad49768480039ee5b7accac3955228e75366e30abc8e
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
