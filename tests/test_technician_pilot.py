@@ -131,6 +131,15 @@ def test_uncertain_write_never_confirms_and_reopens_canonical_revision(failure, 
     run(scenario())
 
 
+def test_notification_for_a_deleted_request_explains_instead_of_failing():
+    async def scenario():
+        from agent.technician import OPEN
+        a = instance(StateService())
+        reply = await a.desk.turn(ALAN, {'action': OPEN, 'ticketId': '916760dc-8aa6-4763-85dd-32b6e2ca690a'})
+        assert 'n’existe plus' in reply.text and 'Impossible de vérifier' not in reply.text
+    run(scenario())
+
+
 def test_each_step_requires_all_its_checks_before_any_write():
     async def scenario():
         service = StateService()

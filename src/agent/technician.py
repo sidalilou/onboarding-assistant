@@ -1046,6 +1046,9 @@ class TechnicianDesk:
         except httpx.HTTPStatusError as exc:
             if exc.response.status_code == 409:
                 return Reply('La version a changé. Rouvrez le dossier pour consulter son état avant de valider.')
+            if exc.response.status_code == 404:
+                return Reply('Ce dossier ou cette demande n’existe plus (la démo a peut-être été réinitialisée). '
+                             'Écrivez « bonjour » pour revenir au tableau de bord.')
         except Exception as exc:
             logger.warning('technician_turn_unavailable: %s: %s', type(exc).__name__, str(exc)[:200])
         return Reply('Impossible de vérifier le dossier. Rouvrez-le avant de réessayer ; aucune confirmation disponible.')
