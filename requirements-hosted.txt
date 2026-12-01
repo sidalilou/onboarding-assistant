@@ -1418,9 +1418,9 @@ opentelemetry-semantic-conventions==0.66b2 \
     #   opentelemetry-instrumentation-wsgi
     #   opentelemetry-sdk
     #   opentelemetry-util-genai
-opentelemetry-util-genai==0.3b0 \
-    --hash=sha256:83e127789a9ad615b8ca65f05fc36955a67ce257b06142bfd46159a3b7ed73d3 \
-    --hash=sha256:ebc2b01bcb891ddc7218452470d189d3321cd742653299ff8e7de45debcfb986
+opentelemetry-util-genai==1.3b0 \
+    --hash=sha256:29e7e9cf9b9f4742c178e837237f72356b8903a004b0edcc23e779232da7719f \
+    --hash=sha256:73ed59f1eeca33d6c41e6aff57b5d2c1133807bfc8832978ba3edeec7eab8cda
     # via
     #   microsoft-opentelemetry
     #   opentelemetry-instrumentation-openai-agents-v2
