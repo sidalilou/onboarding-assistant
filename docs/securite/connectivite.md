@@ -65,59 +65,103 @@ hub, le pare-feu et leurs règles restent gérés par l'équipe réseau du clien
 | --- | --- |
 | Spoke | VNet créé (`vnetAddressPrefix`) ou fourni par la landing zone (`existingVnetResourceId`) |
 | Raccordement | Appairage spoke vers hub (`hubVnetResourceId`) ; appairage retour par le client ; passerelle du hub optionnelle (`useHubGateway`) |
-| Sortie | Route `0.0.0.0/0` vers le pare-feu du hub (`hubFirewallPrivateIp`) sur les sous-réseaux agent, APIM et Container Apps |
+| Sortie | Route `0.0.0.0/0` vers le pare-feu du hub (`hubFirewallPrivateIp`) sur les sous-réseaux agent, APIM et Container Apps ; accès sortant implicite désactivé |
 | DNS | Serveurs du hub (`dnsServers`) ; zones `privatelink.*` créées, centrales (`existing`) ou posées par Azure Policy (`policy`) |
 | Foundry | Accès public coupé, endpoint privé, Agent Host injecté dans `snet-agent` (délégation `Microsoft.App/environments`) |
-| Données | Endpoints privés AI Search, Container Registry (Premium) et Key Vault ; authentification Entra uniquement |
+| Données | Endpoints privés AI Search, Container Registry (Premium), Key Vault et Blob (état de la passerelle ITSM) ; authentification Entra uniquement |
+| Serveur MCP | Environnement Container Apps **interne** dans `snet-aca` (IP privée, zone DNS privée du domaine par défaut), passerelle unique vers l'ITSM (ADR-006) |
 | Secrets | Key Vault : clé HMAC d'APIM, clé du pont Copilot, secret client Work IQ (mode direct) ; l'identité d'agent ne lit que ces deux derniers secrets |
 | Journaux | Paramètres de diagnostic de toutes les ressources vers Log Analytics |
 
 ### Flux sortants à autoriser sur le pare-feu du hub
 
-Depuis `snet-agent` (sans inspection TLS) : `login.microsoftonline.com`, `*.login.microsoftonline.com`,
-`*.login.microsoft.com`, `*.identity.azure.net` (ou balise `AzureActiveDirectory`), `login.botframework.com`,
-`smba.trafficmanager.net` (réponses vers Teams), `*.in.applicationinsights.azure.com`, `settings.sdk.monitor.azure.com`,
-`agent365.svc.cloud.microsoft` (observabilité Agent 365). Depuis `snet-apim` : l'API sur site en TCP 443 uniquement.
-Un refus sur `smba.trafficmanager.net` se traduit par des messages reçus sans réponse visible : vérifier d'abord les
-journaux du pare-feu.
+Liste **vérifiée** sur le hub de test (pare-feu Azure Basic, règles applicatives HTTPS, journaux
+`AZFWApplicationRule`) : tout le reste est refusé et journalisé. Aucune inspection TLS.
 
-Work IQ en mode direct (`WORKIQ_MODE=direct`), en HTTPS 443 :
+| Source | Destinations (HTTPS 443) | Usage | Constaté |
+| --- | --- | --- | --- |
+| `snet-agent` | `login.microsoftonline.com`, `*.login.microsoftonline.com`, `login.microsoft.com`, `*.login.microsoft.com`, `*.identity.azure.net` | Jetons de l'identité d'agent, jeton délégué Work IQ | — (jetons servis par la plateforme ; à garder, Learn) |
+| `snet-agent` | `*.in.applicationinsights.azure.com`, `*.livediagnostics.monitor.azure.com`, `settings.sdk.monitor.azure.com` | Télémétrie OpenTelemetry | autorisé, journalisé |
+| `snet-agent` | `agent365.svc.cloud.microsoft` | Observabilité Agent 365 (désactivable : `a365LoggingEnabled=false`) | autorisé, journalisé |
+| `snet-agent` | `workiq.svc.cloud.microsoft` | Work IQ direct (recherche, agenda) | à garder (consentement utilisateur requis pour un appel réel) |
+| `snet-agent` | `login.botframework.com`, `api.botframework.com`, `smba.trafficmanager.net` | Réponses Teams (Bot Framework) | à garder (publication Teams non faite dans le test) |
+| `snet-aca` | les mêmes FQDN Entra, Azure Monitor, `workiq.svc.cloud.microsoft` | Serveur MCP : identité managée, connexion Work IQ | autorisé, journalisé |
+| `snet-aca` | `mcr.microsoft.com`, `*.data.mcr.microsoft.com`, `packages.aks.azure.com`, `acs-mirror.azureedge.net` | Plateforme Container Apps en UDR (Learn « use-azure-firewall ») | autorisé, journalisé |
+| `snet-aca` | `*.prod.warm.ingest.monitor.core.windows.net`, `gcs.prod.monitoring.core.windows.net`, `*.prod.microsoftmetrics.com` | Journaux et métriques des nœuds Container Apps | refusés au premier essai, puis autorisés |
+| `snet-aca` | Site ITSM, TCP 443 (règle réseau) | Passerelle MCP → ITSM sur site | autorisé, journalisé |
 
-| Source | Destination | Usage |
-| --- | --- | --- |
-| `snet-agent` | `login.microsoftonline.com` | Rafraîchissement du jeton délégué (client confidentiel) |
-| `snet-agent` | `workiq.svc.cloud.microsoft` | Serveur MCP Work IQ (recherche, lecture d'agenda) |
-| `snet-agent` | `agent365.svc.cloud.microsoft` | Serveur MCP Agenda (créneaux communs, invitation) |
-| `snet-aca` | `login.microsoftonline.com` | Échange du code d'autorisation (page de connexion du serveur MCP) |
-| `snet-aca` | Endpoint privé Foundry | Relais du jeton chiffré par l'invocation `copilot_bridge` (déjà ouvert pour le pont) |
-| Postes des utilisateurs | Entrée du serveur MCP (`/workiq/login`, `/workiq/callback`) | Page de connexion ouverte depuis la carte Teams ; avec `mcpInternalOnly`, l'exposer par la passerelle d'entrée du client |
-| Postes des utilisateurs | `login.microsoftonline.com` | Connexion Entra (déjà ouvert pour Microsoft 365) |
+Refus observés sans impact fonctionnel (laissés refusés) : `management.azure.com`,
+`<région>.ext.azurecontainerapps.dev`, `*.blob.core.windows.net` (comptes internes de la plateforme), `*.azureedge.net`
+(manifestes). Les appels de l'Agent Host vers le modèle, ACR, Key Vault et le Blob ITSM passent par les endpoints
+privés et ne traversent pas le pare-feu.
 
-Aucune inspection TLS sur ces flux. Le jeton délégué n'est jamais stocké en clair : refresh token chiffré
-(AES-GCM) dans le stockage de l'agent, secret client dans Key Vault (lecture limitée à l'identité d'agent et à
-l'identité du serveur MCP, sur ce seul secret).
+### Résultats des tests de bout en bout (décembre 2026)
 
-### Fonctions indisponibles ou limitées en mode isolé (Microsoft Learn, novembre 2026)
+Environnement séparé : spoke `10.150.0.0/22` (environnement azd dédié, nouveau compte Foundry) raccordé au hub de test
+`infra/test-hub/` (hub `10.200.0.0/22` avec pare-feu Basic, zones DNS centrales, faux site `10.210.0.0/23` joignable
+uniquement par le hub). Script : `tools/test-reseau-entreprise.ps1` ; la sonde est une tâche Container Apps placée
+dans le sous-réseau du serveur MCP (même route, même DNS), qui invoque aussi l'agent par l'endpoint privé.
+
+| Vérification | Résultat |
+| --- | --- |
+| Compte Foundry : injection VNet de l'Agent Host (`snet-agent`), `defaultAction=Deny` | OK |
+| ACR Premium et Key Vault : accès public coupé ; endpoints privés Foundry, ACR, Key Vault, Blob approuvés | OK |
+| DNS privé (zones centrales) : `*.services.ai.azure.com`, `*.cognitiveservices.azure.com`, `*.openai.azure.com`, ACR, Key Vault, Blob → IP de `snet-pe` | OK |
+| Serveur MCP interne : `/healthz` sur l'IP privée de l'environnement (`{"mode":"itsm-gateway","persistent":true}`) | OK |
+| Sortie Internet : FQDN de la liste autorisés ; `www.example.com`, `pypi.org`, `github.com` refusés (connexion coupée par le pare-feu, ligne `Deny` journalisée) | OK |
+| Agent par l'endpoint privé : `pilot_status` (`itsmMode: mcp`, `workiqMode: direct`, `workiqDirect: true`), `knowledge_probe`, `model_probe` | OK |
+| Agent → serveur MCP (réseau privé, jeton de l'identité d'agent + en-tête signé) : sonde `itsm_e2e` (RH → technicien → nouvel arrivant, refus attendus) | OK, toutes étapes |
+| Work IQ direct : secret lu dans Key Vault (dépendance `GET /secrets/workiq-client-secret`), sortie vers `workiq.svc.cloud.microsoft` autorisée | OK ; appel réel après consentement utilisateur |
+| Application Insights : requêtes `invoke_agent`, dépendances `POST /mcp`, Key Vault, stockage d'état | OK |
+| Accès public depuis un poste hors réseau | 403 hors fenêtre de déploiement ; 200 pendant la fenêtre `DEPLOYMENT_ALLOWED_IP` |
+| Serveur MCP → site ITSM par le hub : DNS privé central → IP du site, HTTPS (certificat vérifié) `200`, ligne `Allow` de la règle réseau 443 dans `AZFWNetworkRule` | OK |
+
+Côté site, deux constats du hub de test : un environnement Container Apps créé sans aucune sortie reste
+injoignable (sondes du répartiteur interne en échec, à recréer) ; le pare-feu fait un SNAT systématique vers le site
+(comme un hub raccordé par VPN), le site n'a donc pas besoin de route de retour vers le spoke.
+
+Écart à connaître : le premier appel au modèle d'une nouvelle session peut renvoyer `401 Principal does not have access`
+pendant la propagation du rôle Azure AI User de l'identité d'agent (attribué par `azd provision`) ; les appels suivants
+réussissent.
+
+### Fonctions indisponibles ou limitées en mode isolé (Microsoft Learn, décembre 2026, et constats)
 
 - **Outil Work IQ des toolboxes Foundry** : non pris en charge dans un projet isolé. Work IQ reste disponible par
-  le mode direct (appel depuis le code de l'agent avec le jeton délégué de l'utilisateur, flux ci-dessus).
-- **Outils Foundry sortant par le VNet** (MCP, OpenAPI, A2A) : exigent un capability host au niveau du projet.
-- **Registre privé** : pris en charge pour les projets créés après le 25/06/2026 uniquement.
-- **Plan de données** : `azd deploy`, l'indexation AI Search et l'administration de l'agent se font depuis le réseau.
+  le mode direct (appel depuis le code de l'agent avec le jeton délégué de l'utilisateur).
+- **Outils Foundry sortant par le VNet** (MCP, OpenAPI, A2A) : exigent un capability host au niveau du projet. Le
+  POC n'en dépend pas : l'agent appelle le serveur MCP depuis son code.
+- **Construction des images** : `azd deploy` (construction distante) et `az acr build` sont refusés par l'ACR
+  privé ; seules les tâches ACR à identité système passent (`tools/deploy-agent-entreprise.ps1`). Constaté.
+- **Plan de données** : gestion de l'agent depuis le réseau, ou fenêtre IP tracée sur le seul compte Foundry
+  (`DEPLOYMENT_ALLOWED_IP`, « Enabled from selected IP addresses ») refermée ensuite. Un ACR Premium à export interdit
+  n'accepte pas de fenêtre IP (`DisableExport_PublicNetworkAccessMustBeDisabled`). Constaté.
+- **Page de connexion Work IQ** (`/workiq/login`) : avec un serveur MCP interne, joignable seulement depuis le
+  réseau du client (VPN) ou par une entrée HTTPS du client.
 
 ## Exposition côté Teams / M365 (entrant)
 
-- Le canal Teams / Microsoft 365 Copilot (Bot Service) appelle le point d'activité de l'agent **depuis Internet**.
-  Les options d'accès privé de la ressource Bot ne concernent que Direct Line, pas Teams ni Copilot.
-- Avec un compte Foundry privé, la publication depuis le portail peut échouer (403) ; le manifeste téléchargé
-  s'importe dans le centre d'administration Microsoft 365. Learn confirme que la publication reste possible avec
-  l'accès public désactivé, moyennant cette configuration supplémentaire.
-- **Chaîne d'entrée retenue** : entrée HTTPS du client (Application Gateway/WAF ou DNAT du pare-feu, nom de domaine et
-  certificat du client) → APIM interne, API `bot` (`apimBotIngressBackendUrl`, `apimBotAppId`) qui valide le jeton
-  Bot Framework (signature, émetteur `https://api.botframework.com`, audience = App ID du bot) → endpoint privé
-  Foundry. Le point de terminaison de messagerie de la ressource Bot est ensuite remplacé par
-  `APIM_BOT_MESSAGING_ENDPOINT` exposé sous le domaine du client.
-- Alternative si l'équipe sécurité l'accepte : accès public du compte limité à des plages IP
-  (`enable_m365_public_endpoint`, route Activity uniquement, sans Private Link).
-- Recommandation : mode démo tant que l'API sur site n'est pas exposée ; mode entreprise sur un **nouveau compte
-  Foundry** (décision à prendre avant la création, cf. `infra/README.md` et ADR-005).
+Microsoft Learn ([Publish agents to Microsoft 365 and Teams by using the REST API](https://learn.microsoft.com/azure/foundry/agents/how-to/publish-copilot-virtual-network),
+mis à jour le 21/11/2026) tranche la question **sans APIM** :
+
+- « Microsoft 365 doesn't support private network connectivity for agents and requires the agent endpoints it
+  invokes to be routable over the public internet. » Le canal Teams n'utilise jamais Private Link.
+- Le réglage `enable_m365_public_endpoint` (configuration du protocole `activity` de l'agent) ouvre une exception
+  publique **limitée à la route Activity** : filtrage des IP sources Bot Service / Microsoft 365 géré par Foundry
+  (refus par défaut), terminaison TLS par Foundry, puis validation du jeton du canal et du schéma
+  `BotServiceRbac` / `BotServiceTenant`. « You don't enable PNA on the Foundry account »  ; les API de gestion et les
+  autres protocoles (invocations, responses) restent privés.
+- La publication depuis le portail n'est pas prise en charge pour un projet privé : appels REST
+  (`PATCH .../agents/<nom>`, puis `POST .../microsoft365/publish`) depuis un client qui atteint l'endpoint privé.
+- La sortie (réponses vers Teams) suit les règles du pare-feu : `login.botframework.com`, `smba.trafficmanager.net`.
+
+Conséquences pour le POC :
+
+- La variante « sortie isolée » (injection VNet + accès public authentifié du compte) n'est **pas documentée** comme
+  configuration cible : Learn associe l'injection VNet à un accès entrant par endpoint privé. Elle n'est utilisée ici
+  que comme fenêtre de déploiement temporaire.
+- La chaîne APIM interne + entrée HTTPS du client (paramètres `apimBotIngress*`) n'est plus nécessaire pour Teams ;
+  elle reste une option si la sécurité refuse toute exception publique.
+- `tools/deploy-agent-entreprise.ps1 -SkipBuild -SkipVersion -PublishPackage <zip>` pose l'exception et télécharge le
+  paquet (sans soumission) ; la publication et le test dans Teams restent à faire par l'utilisateur.
+- Recommandation : garder le mode démo pour la démonstration du 17 décembre ; mode entreprise sur un **nouveau compte
+  Foundry** chez le client (décision avant la création, cf. `infra/README.md` et ADR-005).

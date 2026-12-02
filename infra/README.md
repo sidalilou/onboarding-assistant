@@ -1,13 +1,15 @@
 # Infrastructure Azure du POC (Bicep + azd)
 
-> **Aucun déploiement sans validation explicite.** Ce dossier est validé par compilation, linter, analyse
-> PSRule for Azure et `az deployment sub what-if`. `azd provision` / `azd up` créent des ressources payantes.
+> **Aucun déploiement sans validation explicite.** `azd provision` / `azd up` créent des ressources payantes.
+> Le mode entreprise a été déployé et testé de bout en bout (décembre 2026) dans un environnement séparé raccordé
+> à un hub simulé (`test-hub/`) : voir « Mode entreprise : ce qui a été vérifié » ci-dessous.
 
 Deux modes partagent le même gabarit :
 
 - **démo** (défaut) : ressources publiques, authentification Entra uniquement, clés locales désactivées ;
 - **entreprise** (`ENABLE_NETWORK_ISOLATION=true`) : spoke raccordé au hub du client, compte Foundry privé avec
-  injection VNet de l'Agent Host, endpoints privés, DNS privé, APIM interne, sortie par le pare-feu du hub.
+  injection VNet de l'Agent Host, endpoints privés, DNS privé, serveur MCP interne (passerelle ITSM), sortie par le
+  pare-feu du hub ; APIM interne en option.
   Schéma : [`../docs/architecture/architecture-entreprise.png`](../docs/architecture/architecture-entreprise.png).
 
 ## Contenu
@@ -30,7 +32,9 @@ Deux modes partagent le même gabarit :
 | `modules/search.bicep` | AI Search (option), RBAC uniquement |
 | `modules/identity-rbac.bicep` | RBAC au plus juste (projet, déployeur, identité d'agent) |
 | `modules/apim.bicep` | APIM : 6 opérations collaborateur ; interne en mode entreprise ; entrée Bot Service (option) |
-| `modules/mcp-server.bicep` | Serveur MCP sur Container Apps (option), identité managée, secret lu dans Key Vault |
+| `modules/mcp-server.bicep` | Serveur MCP sur Container Apps (option), identité managée, secret lu dans Key Vault ; passerelle ITSM (compte Blob de l'état, une réplique) |
+| `acr-build-task.yaml` | Tâche ACR (identité système) pour construire les images dans le registre privé |
+| `test-hub/` | **Test uniquement** : hub simulé (pare-feu Basic, zones DNS centrales, faux site ITSM) et sonde réseau |
 | `apim/policies/*.xml` | Politiques APIM (JWT, liste blanche, refus `support`/`internal`, en-têtes signés, débit, jeton Bot Framework) |
 | `../ps-rule.yaml` | Configuration PSRule for Azure |
 
@@ -56,6 +60,9 @@ noms globalement uniques : `rg-poc-onb-<env>`, `poc-onb-<env>-ais-<sfx>`, `poc-o
 | `apimSku` | `Developer` | `APIM_SKU` | Developer ou Premium en mode entreprise (injection VNet interne) |
 | `apimGatewayHmacKey` | `''` | `APIM_GATEWAY_HMAC_KEY` | Clé HMAC (base64 ≥ 32 octets), **obligatoire avant `deployApim=true`** |
 | `deployMcpServer` | `false` | `DEPLOY_MCP_SERVER` | Serveur MCP sur Container Apps ; `MCP_SERVER_IMAGE`, `MCP_API_CLIENT_ID`, `MCP_AGENT_INVOCATIONS_URL` |
+| `deployItsmGateway` | `false` | `ITSM_GATEWAY` | Passerelle ITSM sur le serveur MCP (ADR-006) : compte Blob de l'état (endpoint privé en mode entreprise) |
+| `mcpUserAliases` | `''` | `MOCK_USER_ALIASES` | Alias fictifs du pilote repris par le serveur MCP (`MCP_USER_ALIASES`) |
+| `agentClientId` | `''` | `AGENT_IDENTITY_CLIENT_ID` | Identité d'agent autorisée sur les outils `itsm_*` (`AGENT_APP_IDS`) |
 
 ### Mode entreprise
 
@@ -75,7 +82,8 @@ noms globalement uniques : `rg-poc-onb-<env>`, `poc-onb-<env>-ais-<sfx>`, `poc-o
 | `existingPrivateDnsZonesResourceGroupId` | `''` | `PRIVATE_DNS_ZONES_RESOURCE_GROUP_ID` | Groupe des zones centrales (mode `existing`) |
 | `privateDnsZoneLinkVnetIds` | `[]` | — | VNets supplémentaires liés aux zones créées (ex. VNet du résolveur DNS) |
 | `apimBotIngressBackendUrl` / `apimBotAppId` | `''` | `APIM_BOT_INGRESS_BACKEND_URL` / `APIM_BOT_APP_ID` | API d'entrée Bot Service sur APIM (voir `docs/securite/connectivite.md`) |
-| `mcpInternalOnly` | `false` | `MCP_INTERNAL_ONLY` | Entrée du serveur MCP réservée au réseau |
+| `mcpInternalOnly` | `false` | `MCP_INTERNAL_ONLY` | Environnement Container Apps **interne** (IP privée de `snet-aca`, zone DNS privée du domaine par défaut) ; l'Agent Host l'atteint par le spoke. Changer ce choix recrée l'environnement |
+| `deploymentAllowedIp` | `''` | `DEPLOYMENT_ALLOWED_IP` | Fenêtre de déploiement : IP/CIDR admise sur le point public du compte Foundry (« Enabled from selected IP addresses »). **Vider puis `azd provision` après le déploiement** |
 | `workiqClientId` | `''` | `WORKIQ_CLIENT_ID` | Work IQ direct : application Entra déléguée ; active la page de connexion du serveur MCP |
 | `storeWorkiqClientSecretInVault` / `workiqClientSecret` | `false` / `''` | `WORKIQ_CLIENT_SECRET_IN_VAULT` / `WORKIQ_CLIENT_SECRET` | Secret client stocké dans Key Vault (`workiq-client-secret`) |
 | `workiqAuthBaseUrl` | `''` | `WORKIQ_AUTH_BASE_URL` | URL de la page de connexion si le serveur MCP n'est pas déployé par ce gabarit |
@@ -90,7 +98,7 @@ AI Search, zones DNS privées, ACR Premium, Key Vault, APIM interne si `deployAp
 `AZURE_CONTAINER_REGISTRY_NAME/ENDPOINT/RESOURCE_ID`, `AZURE_RESOURCE_GROUP`, `AZURE_TENANT_ID`, `AZURE_SEARCH_ENDPOINT`,
 `AZURE_APPLICATION_INSIGHTS_RESOURCE_ID`, `AZURE_LOG_ANALYTICS_WORKSPACE_RESOURCE_ID`, `APIM_GATEWAY_URL`,
 `APIM_BOT_MESSAGING_ENDPOINT`, `AZURE_KEY_VAULT_NAME`, `COPILOT_BRIDGE_KEY_SECRET_URI`, `AZURE_VNET_ID`, `MCP_SERVER_URL`,
-`WORKIQ_AUTH_BASE_URL`, `WORKIQ_CLIENT_ID`, `WORKIQ_CLIENT_SECRET_SECRET_URI`.
+`WORKIQ_AUTH_BASE_URL`, `WORKIQ_CLIENT_ID`, `WORKIQ_CLIENT_SECRET_SECRET_URI`, `ITSM_STORAGE_ACCOUNT_ID`.
 Aucune sortie ne contient de secret : la clé du pont est exposée sous forme d'URI Key Vault, lue au démarrage par
 l'agent avec son identité (`src/agent/secret_store.py`).
 
@@ -140,26 +148,32 @@ sait pas évaluer (accès public coupé seulement en mode entreprise) ou des mê
    gabarit 11). Les outils Foundry qui sortent par le VNet (MCP, OpenAPI, A2A) exigent un capability host au niveau du
    projet : à ajouter seulement si ces outils sont utilisés. Les appels HTTP du code de l'agent (APIM) sortent
    directement par le sous-réseau délégué.
-3. **Publication Teams / Microsoft 365 avec un compte privé.** La publication depuis le portail peut échouer (403) ;
-   le manifeste téléchargé s'importe dans le centre d'administration Microsoft 365. Le canal appelle ensuite le point
-   d'activité depuis Internet : il faut une entrée HTTPS du client (domaine et certificat du client) relayée à APIM
-   interne, qui valide le jeton Bot Framework. Voir `docs/securite/connectivite.md`.
+3. **Publication Teams / Microsoft 365 avec un compte privé.** Sans APIM ni entrée HTTPS du client : Foundry ouvre
+   une exception publique limitée à la route Activity (`enable_m365_public_endpoint`, filtrage des IP sources Bot
+   Service / Microsoft 365 géré par Foundry, jeton Bot Service et `BotServiceRbac`/`BotServiceTenant` toujours
+   vérifiés). Publication par l'API REST depuis le réseau (le portail ne publie pas un projet privé). Voir
+   `docs/securite/connectivite.md` (sources Learn) et `tools/deploy-agent-entreprise.ps1 -PublishPackage`.
 4. **Work IQ par le mode direct en mode entreprise.** Learn indique que l'outil Work IQ des toolboxes n'est pas pris
    en charge dans un projet Foundry isolé. L'agent appelle donc Work IQ depuis son code (`WORKIQ_MODE=direct`) avec
    le jeton délégué de l'utilisateur ; paramètres `workiqClientId`, `storeWorkiqClientSecretInVault`,
    `workiqClientSecret` (secret `workiq-client-secret`, lu par l'identité d'agent et le serveur MCP).
-5. **ACR privé.** Pris en charge pour les projets Foundry créés après le 25/06/2026 (cas d'un compte créé en mode
-   entreprise). Les builds ACR Tasks (`azd deploy` avec `remoteBuild`, `az acr build`) passent par le contournement
-   réservé aux tâches ; sinon, construire depuis un agent de build situé dans le VNet.
-6. **Plan de données privé.** Une fois l'accès public coupé, `azd deploy`, l'indexation AI Search et la gestion de
-   l'agent se font depuis le réseau (agent de build auto-hébergé, poste en VPN, Bastion).
-7. **Pare-feu du hub.** À autoriser au minimum depuis `snet-agent` : `login.microsoftonline.com`, `*.login.microsoft.com`,
-   `*.identity.azure.net` (ou balise `AzureActiveDirectory`), `login.botframework.com`, `smba.trafficmanager.net`,
-   `*.in.applicationinsights.azure.com`, `agent365.svc.cloud.microsoft` ; sans inspection TLS. APIM interne garde une
-   route directe pour son plan de contrôle (balise `ApiManagement`).
+5. **ACR privé (vérifié).** Pris en charge pour les projets Foundry créés après le 25/06/2026 : l'Agent Host tire
+   l'image par l'endpoint privé. En revanche `azd deploy` (`remoteBuild`) et `az acr build` échouent
+   (`client with IP ... is not allowed access`) : le contournement `networkRuleBypassAllowedForTasks` ne vaut que
+   pour les **tâches ACR authentifiées par leur identité système**. `tools/deploy-agent-entreprise.ps1` crée cette
+   tâche (`acr-build-task.yaml`, rôle AcrPush), construit les images et crée la version de l'agent par l'API Foundry.
+   Une fenêtre IP sur un ACR Premium à export interdit est refusée (`DisableExport_PublicNetworkAccessMustBeDisabled`).
+6. **Plan de données privé.** Une fois l'accès public coupé, la gestion de l'agent (versions, invocations,
+   publication) se fait depuis le réseau (agent de build auto-hébergé, poste en VPN, Bastion). À défaut, fenêtre
+   tracée `DEPLOYMENT_ALLOWED_IP` : le compte passe en « Enabled from selected IP addresses » pour cette seule IP,
+   les endpoints privés restent ; la vider puis relancer `azd provision` referme l'accès (`publicNetworkAccess=Disabled`).
+7. **Pare-feu du hub.** Liste vérifiée (journaux `AZFWApplicationRule`) dans `docs/securite/connectivite.md` et
+   `test-hub/lab.bicepparam` ; sans inspection TLS. APIM interne garde une route directe pour son plan de contrôle
+   (balise `ApiManagement`).
 8. **RBAC de l'identité d'agent après déploiement.** L'identité d'agent Entra est créée au déploiement du hosted agent ;
-   renseigner `AGENT_IDENTITY_PRINCIPAL_ID` puis relancer `azd provision` pour ses rôles (lecture de l'index, lecture du
-   seul secret du pont), et `apimAllowedClientAppIds` côté APIM. Le déployeur a besoin du rôle « Foundry Project
+   renseigner `AGENT_IDENTITY_PRINCIPAL_ID` / `AGENT_IDENTITY_CLIENT_ID` puis relancer `azd provision` pour ses rôles
+   (Azure AI User sur le compte pour le modèle, lecture de l'index, lecture des seuls secrets du pont et de Work IQ,
+   autorisation sur la passerelle ITSM), et `apimAllowedClientAppIds` côté APIM. Le déployeur a besoin du rôle « Foundry Project
    Manager » (hors Bicep).
 9. **Aucune clé locale.** `disableLocalAuth: true` sur Foundry et AI Search ; Key Vault en RBAC ; ACR sans compte admin.
 10. **APIM** : voir `docs/decisions/ADR-004-auth-passerelle-api.md` pour l'authentification passerelle → API sur site

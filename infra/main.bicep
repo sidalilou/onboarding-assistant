@@ -106,6 +106,8 @@ param dnsServers array = []
 param privateDnsZonesMode string = 'create'
 @description('ID du groupe de ressources des zones DNS privées centrales (mode existing).')
 param existingPrivateDnsZonesResourceGroupId string = ''
+@description('Fenêtre de déploiement hors réseau : IP publique (ou CIDR) admise temporairement sur le compte Foundry. Vide en exploitation.')
+param deploymentAllowedIp string = ''
 @description('VNets supplémentaires à lier aux zones créées (ex. VNet du résolveur DNS du hub).')
 param privateDnsZoneLinkVnetIds array = []
 
@@ -150,6 +152,12 @@ param mcpInternalOnly bool = false
 param mcpCorsOrigins string = ''
 @description('Plages IP autorisées en entrée du serveur MCP (CIDR). Vide = pas de filtrage IP.')
 param mcpAllowedIpRanges array = []
+@description('Passerelle ITSM sur le serveur MCP (ADR-006) : compte de stockage de l\'état (endpoint privé blob en mode isolé).')
+param deployItsmGateway bool = false
+@description('Alias fictifs du pilote, repris par le serveur MCP (MOCK_USER_ALIASES).')
+param mcpUserAliases string = ''
+@description('Client ID de l\'identité d\'agent (connu après le premier déploiement), autorisée sur les outils itsm_*.')
+param agentClientId string = ''
 
 param tags object = {}
 
@@ -168,6 +176,9 @@ var projectName = '${prefix}-proj'
 var registryName = replace('cr${prefix}${suffix}', '-', '')
 var keyVaultName = take('kv-poc-onb-${environmentName}-${suffix}', 24)
 var searchName = 'srch-${prefix}-${suffix}'
+var itsmGateway = deployMcpServer && deployItsmGateway
+var blobDnsZone = 'privatelink.blob.${environment().suffixes.storage}'
+var itsmStorageName = take(replace('st${prefix}${suffix}', '-', ''), 24)
 var appInsightsName = 'appi-${prefix}'
 var apimName = 'apim-${prefix}-${suffix}'
 var storeBridgeKey = needKeyVault && storeCopilotBridgeKeyInVault
@@ -188,7 +199,8 @@ var dnsZoneNames = concat(
     'privatelink.azurecr.io'
     'privatelink.vaultcore.azure.net'
   ],
-  deploySearch ? ['privatelink.search.windows.net'] : []
+  deploySearch ? ['privatelink.search.windows.net'] : [],
+  itsmGateway ? [blobDnsZone] : []
 )
 var dnsZoneRgId = privateDnsZonesMode == 'create' ? rgId : existingPrivateDnsZonesResourceGroupId
 var dnsZoneIds = toObject(
@@ -264,6 +276,7 @@ module foundry 'modules/foundry.bicep' = {
     projectName: projectName
     disablePublicNetworkAccess: isolated
     agentSubnetId: isolated ? network!.outputs.agentSubnetId : ''
+    deploymentAllowedIpRanges: isolated && !empty(deploymentAllowedIp) ? [deploymentAllowedIp] : []
     appInsightsName: appInsightsName
     logAnalyticsWorkspaceId: monitoring.outputs.logAnalyticsId
   }
@@ -498,6 +511,13 @@ module mcpServer 'modules/mcp-server.bicep' = if (deployMcpServer) {
     workiqSecretUri: workiqSecretUri
     corsOrigins: mcpCorsOrigins
     allowedIpRanges: mcpAllowedIpRanges
+    itsmStorageAccountName: itsmGateway ? itsmStorageName : ''
+    // La stratégie de l'abonnement impose publicNetworkAccess=Disabled : endpoint privé en mode isolé,
+    // périmètre de sécurité réseau sinon.
+    itsmStoragePublicNetworkAccess: isolated ? 'Disabled' : 'SecuredByPerimeter'
+    agentAppIds: agentClientId
+    agentObjectIds: agentPrincipalId
+    userAliases: mcpUserAliases
   }
   dependsOn: [
     foundry
@@ -521,6 +541,27 @@ module mcpDns 'modules/private-dns-records.bicep' = if (deployMcpServer && isola
     ipAddress: mcpServer!.outputs.staticIp
     vnetIds: concat([network!.outputs.vnetId], privateDnsZoneLinkVnetIds)
   }
+}
+
+// Stockage de la passerelle ITSM (créé par le module MCP) : endpoint privé blob en mode isolé.
+module itsmStoragePe 'modules/private-endpoint.bicep' = if (itsmGateway && isolated) {
+  scope: rg
+  name: 'pe-itsm'
+  params: {
+    location: location
+    tags: allTags
+    name: 'pe-${prefix}-itsm'
+    subnetId: network!.outputs.privateEndpointSubnetId
+    targetResourceId: '${rgId}/providers/Microsoft.Storage/storageAccounts/${itsmStorageName}'
+    groupId: 'blob'
+    dnsZoneIds: [
+      dnsZoneIds[blobDnsZone]
+    ]
+  }
+  dependsOn: [
+    mcpServer
+    privateDns
+  ]
 }
 
 // ---------- Outputs (variables d'environnement azd) ----------
@@ -551,6 +592,7 @@ output COPILOT_BRIDGE_KEY_SECRET_URI string = bridgeKeySecretUri
 output AZURE_SEARCH_ENDPOINT string = deploySearch ? search!.outputs.endpoint : aiSearchEndpoint
 output AZURE_VNET_ID string = isolated ? network!.outputs.vnetId : ''
 output MCP_SERVER_URL string = deployMcpServer ? '${mcpServer!.outputs.url}/mcp' : ''
+output ITSM_STORAGE_ACCOUNT_ID string = itsmGateway ? mcpServer!.outputs.itsmStorageAccountId : ''
 // Mode Work IQ direct (WORKIQ_MODE=direct) : page de connexion hébergée par le serveur MCP, secret dans Key Vault.
 output WORKIQ_AUTH_BASE_URL string = deployMcpServer && !empty(workiqClientId) ? mcpServer!.outputs.url : workiqAuthBaseUrl
 output WORKIQ_CLIENT_ID string = workiqClientId

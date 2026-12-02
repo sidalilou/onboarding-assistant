@@ -46,7 +46,8 @@ resource kv 'Microsoft.KeyVault/vaults@2026-02-01' = {
   }
 }
 
-resource bridgeKey 'Microsoft.KeyVault/vaults/secrets@2026-02-01' = if (storeCopilotBridgeKey) {
+// Valeur vide = secret existant conservé (l'agent lit la clé dans Key Vault, la variable azd peut être vidée).
+resource bridgeKey 'Microsoft.KeyVault/vaults/secrets@2026-02-01' = if (storeCopilotBridgeKey && !empty(copilotBridgeKey)) {
   parent: kv
   name: 'copilot-bridge-key'
   properties: {
@@ -60,7 +61,7 @@ resource bridgeKey 'Microsoft.KeyVault/vaults/secrets@2026-02-01' = if (storeCop
 }
 
 // Mode Work IQ direct : lu par l'agent (rafraîchissement) et le serveur MCP (échange du code d'autorisation).
-resource workiqSecret 'Microsoft.KeyVault/vaults/secrets@2026-02-01' = if (storeWorkiqClientSecret) {
+resource workiqSecret 'Microsoft.KeyVault/vaults/secrets@2026-02-01' = if (storeWorkiqClientSecret && !empty(workiqClientSecret)) {
   parent: kv
   name: 'workiq-client-secret'
   properties: {

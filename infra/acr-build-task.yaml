@@ -1,0 +1,9 @@
+# Tâche ACR (mode entreprise, registre privé) : construction et envoi d'une image avec l'identité managée
+# système de la tâche. Seules les tâches authentifiées par cette identité profitent du contournement
+# networkRuleBypassAllowedForTasks ; `az acr build` (exécution rapide) et `azd deploy` (remoteBuild) sont refusés.
+# Valeurs : image, tag, dockerfile (cf. infra/README.md, « Registre privé »).
+version: v1.1.0
+steps:
+  - build: -t $Registry/{{.Values.image}}:{{.Values.tag}} -f {{.Values.dockerfile}} .
+  - push:
+      - $Registry/{{.Values.image}}:{{.Values.tag}}

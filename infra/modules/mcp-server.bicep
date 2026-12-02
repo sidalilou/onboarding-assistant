@@ -50,6 +50,8 @@ param itsmStoragePublicNetworkAccess string = 'SecuredByPerimeter'
 param agentAppIds string = ''
 @description('Object ID des identités d\'agent autorisées (contrôle supplémentaire, facultatif).')
 param agentObjectIds string = ''
+@description('Alias fictifs du pilote (même valeur que MOCK_USER_ALIASES de l\'agent).')
+param userAliases string = ''
 @description('Plages IP (CIDR) autorisées en entrée. Vide = pas de filtrage IP (authentification OAuth seule).')
 param allowedIpRanges array = []
 
@@ -286,7 +288,9 @@ resource app 'Microsoft.App/containerApps@2025-07-01' = {
     configuration: {
       activeRevisionsMode: 'Single'
       ingress: {
-        external: !internalOnly
+        // Environnement interne : « external » = joignable depuis le VNet et les réseaux raccordés (jamais Internet).
+        // false limiterait l'accès aux applications du même environnement (l'Agent Host ne le joindrait pas).
+        external: true
         targetPort: placeholder ? 80 : 8000
         transport: 'auto'
         allowInsecure: false
@@ -357,6 +361,11 @@ resource app 'Microsoft.App/containerApps@2025-07-01' = {
               {
                 name: 'AZURE_CLIENT_ID'
                 value: identity.properties.clientId
+              }
+              {
+                // Mêmes alias fictifs que l'agent (MOCK_USER_ALIASES) : profils du pilote.
+                name: 'MCP_USER_ALIASES'
+                value: userAliases
               }
             ],
             withBridge

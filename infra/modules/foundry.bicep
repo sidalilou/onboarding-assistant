@@ -9,6 +9,8 @@ param projectName string
 param disablePublicNetworkAccess bool = false
 @description('ID du sous-réseau délégué pour l\'injection VNet des hosted agents. Vide = pas d\'injection. Non modifiable après création du compte.')
 param agentSubnetId string = ''
+@description('Mode isolé : plages IP admises temporairement sur le point public (fenêtre de déploiement depuis un poste hors réseau). Vide = accès public coupé.')
+param deploymentAllowedIpRanges array = []
 param appInsightsName string
 param logAnalyticsWorkspaceId string
 
@@ -27,13 +29,14 @@ resource account 'Microsoft.CognitiveServices/accounts@2026-09-01' = {
     allowProjectManagement: true
     customSubDomainName: accountName
     disableLocalAuth: true
-    publicNetworkAccess: disablePublicNetworkAccess ? 'Disabled' : 'Enabled'
+    // « Enabled from selected IP addresses » : seules les plages listées passent, les endpoints privés restent.
+    publicNetworkAccess: disablePublicNetworkAccess && empty(deploymentAllowedIpRanges) ? 'Disabled' : 'Enabled'
     networkAcls: {
       defaultAction: disablePublicNetworkAccess ? 'Deny' : 'Allow'
       // Services Azure de confiance (AI Search pour l'indexation intégrée) via identité managée.
       bypass: 'AzureServices'
       virtualNetworkRules: []
-      ipRules: []
+      ipRules: [for range in deploymentAllowedIpRanges: { value: range }]
     }
     networkInjections: empty(agentSubnetId) ? null : [
       {

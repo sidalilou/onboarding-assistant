@@ -56,6 +56,9 @@
     "existingPrivateDnsZonesResourceGroupId": {
       "value": "${PRIVATE_DNS_ZONES_RESOURCE_GROUP_ID=}"
     },
+    "deploymentAllowedIp": {
+      "value": "${DEPLOYMENT_ALLOWED_IP=}"
+    },
     "apimSku": {
       "value": "${APIM_SKU=Developer}"
     },
@@ -76,6 +79,15 @@
     },
     "mcpAgentInvocationsUrl": {
       "value": "${MCP_AGENT_INVOCATIONS_URL=}"
+    },
+    "deployItsmGateway": {
+      "value": "${ITSM_GATEWAY=false}"
+    },
+    "mcpUserAliases": {
+      "value": "${MOCK_USER_ALIASES=}"
+    },
+    "agentClientId": {
+      "value": "${AGENT_IDENTITY_CLIENT_ID=}"
     },
     "mcpInternalOnly": {
       "value": "${MCP_INTERNAL_ONLY=false}"

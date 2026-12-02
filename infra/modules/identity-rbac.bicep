@@ -82,6 +82,18 @@ resource devAiUser 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!e
   }
 }
 
+// Appels du modèle par l'identité d'agent. `azd deploy` l'accorde lui-même ; le déploiement par l'API
+// (registre privé, tools/deploy-agent-entreprise.ps1) ne le fait pas.
+resource agentAiUser 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(agentPrincipalId)) {
+  scope: account
+  name: guid(account.id, agentPrincipalId, roles.azureAiUser)
+  properties: {
+    principalId: agentPrincipalId
+    principalType: 'ServicePrincipal'
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', roles.azureAiUser)
+  }
+}
+
 resource devAcrPush 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (!empty(principalId)) {
   scope: registry
   name: guid(registry.id, principalId, roles.acrPush)

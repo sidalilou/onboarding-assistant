@@ -374,40 +374,71 @@ Le widget peut être prévisualisé sans tenant : `python -m http.server` à la 
 
 ## Déploiement en mode entreprise
 
-Les étapes 1 à 5 restent valables ; seule la configuration réseau change. Détails et paramètres dans
-[infra/README.md](../infra/README.md).
+Procédure **déployée et testée de bout en bout** (décembre 2026) dans un environnement azd séparé, raccordé à un hub
+simulé (`infra/test-hub/`, pare-feu Basic, zones DNS centrales, faux site ITSM). Détails et paramètres dans
+[infra/README.md](../infra/README.md), flux et résultats dans [securite/connectivite.md](securite/connectivite.md).
+Les étapes 1 à 5 restent valables ; ci-dessous, ce qui change.
 
-1. Choisir le mode avant le premier `azd provision` : l'injection VNet ne peut pas être ajoutée à un
-   compte Foundry existant.
-2. Renseigner :
+1. **Choisir le mode avant le premier `azd provision`** : l'injection VNet ne peut pas être ajoutée à un compte
+   Foundry existant. Utiliser un nouvel environnement azd (`azd env new <nom>`).
+2. **Réseau du client** :
 
    ```powershell
    azd env set ENABLE_NETWORK_ISOLATION true
+   azd env set DEPLOY_APIM false
    azd env set HUB_VNET_RESOURCE_ID <id-du-vnet-hub>
    azd env set HUB_FIREWALL_PRIVATE_IP <ip-privée-du-pare-feu>
    azd env set PRIVATE_DNS_ZONES_MODE existing        # create | existing | policy
    azd env set PRIVATE_DNS_ZONES_RESOURCE_GROUP_ID <id-du-groupe-des-zones>
    ```
 
-   Pour réutiliser un VNet fourni par la landing zone : `EXISTING_VNET_RESOURCE_ID`. En option :
-   `DEPLOY_APIM=true` (avec `APIM_GATEWAY_HMAC_KEY`), `DEPLOY_SEARCH=true`,
-   `COPILOT_BRIDGE_KEY_IN_VAULT=true`.
-3. Faire poser par l'équipe réseau l'appairage retour et les règles de pare-feu listées dans
-   [securite/connectivite.md](securite/connectivite.md).
-4. Lancer `azd provision` puis `azd deploy` depuis un poste ou un agent de build situé dans le réseau.
-5. Renseigner `AGENT_IDENTITY_PRINCIPAL_ID` (identité d'agent créée au déploiement), laisser
-   `COPILOT_BRIDGE_KEY` vide (la clé est lue dans Key Vault), puis relancer `azd provision`.
-6. Publier l'agent (étape 5). Si le portail renvoie une erreur 403, importer le manifeste dans le centre
-   d'administration Microsoft 365. Renseigner ensuite `APIM_BOT_INGRESS_BACKEND_URL` et `APIM_BOT_APP_ID`,
-   puis faire pointer la messagerie du bot vers l'entrée HTTPS du client.
+   Zones centrales attendues : `privatelink.cognitiveservices.azure.com`, `privatelink.openai.azure.com`,
+   `privatelink.services.ai.azure.com`, `privatelink.azurecr.io`, `privatelink.vaultcore.azure.net`,
+   `privatelink.blob.core.windows.net` (et `privatelink.search.windows.net` avec AI Search), liées au spoke.
+3. **Serveur MCP interne et passerelle ITSM** :
 
-7. Work IQ : les toolboxes Work IQ ne sont pas prises en charge dans un projet Foundry isolé. Utiliser le
-   mode direct (étape 7, « Mode direct ») avec `--vault` : le secret client est stocké dans Key Vault
-   (`WORKIQ_CLIENT_SECRET_IN_VAULT=true`, sortie `WORKIQ_CLIENT_SECRET_SECRET_URI`). Après `azd provision`,
-   vider `WORKIQ_CLIENT_SECRET` (`azd env set WORKIQ_CLIENT_SECRET ""`) pour que l'agent lise le secret dans
-   Key Vault, puis redéployer. Faire ouvrir les flux sortants Work IQ listés dans
-   [securite/connectivite.md](securite/connectivite.md).
+   ```powershell
+   azd env set DEPLOY_MCP_SERVER true
+   azd env set MCP_INTERNAL_ONLY true          # environnement Container Apps interne, IP privée de snet-aca
+   azd env set ITSM_GATEWAY true               # compte Blob de l'état, endpoint privé
+   azd env set MCP_API_CLIENT_ID <app-id-api-mcp>
+   azd env set COPILOT_BRIDGE_KEY_IN_VAULT true
+   azd env set COPILOT_BRIDGE_KEY <64 hex>     # vidé après le premier provisionnement
+   ```
 
+4. **Fenêtre de déploiement** (seulement si le poste n'est pas dans le réseau) :
+   `azd env set DEPLOYMENT_ALLOWED_IP <ip-publique-du-poste>` ; le compte Foundry admet cette seule IP en plus de
+   ses endpoints privés. L'ACR et le Key Vault restent privés.
+5. **Provisionner**, puis faire poser par l'équipe réseau l'appairage retour, les liens des zones DNS centrales vers
+   le spoke et les règles de pare-feu listées dans [securite/connectivite.md](securite/connectivite.md) :
+   `azd provision`.
+6. **Construire et déployer** — `azd deploy` ne fonctionne pas avec l'ACR privé (construction distante refusée) ;
+   utiliser la tâche ACR à identité système :
+
+   ```powershell
+   azd env set COPILOT_BRIDGE_KEY ""
+   pwsh tools/deploy-agent-entreprise.ps1 -Mcp      # images agent + MCP, version de l'agent par l'API
+   azd env set MCP_SERVER_IMAGE <acr>.azurecr.io/onboarding-mcp:<tag>
+   azd env set MCP_AGENT_INVOCATIONS_URL (azd env get-value AGENT_ONBOARDING_ASSISTANT_INVOCATIONS_ENDPOINT)
+   azd env set ITSM_MODE mcp
+   azd env set ITSM_MCP_URL (azd env get-value MCP_SERVER_URL)
+   azd env set ITSM_MCP_SCOPE api://<app-id-api-mcp>/.default
+   azd provision                                     # rôles de l'identité d'agent, MCP, endpoint privé blob
+   pwsh tools/deploy-agent-entreprise.ps1 -SkipBuild # nouvelle version avec les variables ITSM
+   ```
+
+7. **Work IQ direct** : `WORKIQ_MODE=direct`, `WORKIQ_CLIENT_ID`, `WORKIQ_CLIENT_SECRET_IN_VAULT=true` et le
+   secret le temps d'un `azd provision` (puis `azd env set WORKIQ_CLIENT_SECRET ""` et
+   `tools/deploy-agent-entreprise.ps1 -SkipBuild`). URI de redirection `<serveur MCP>/workiq/callback` ; avec un
+   serveur MCP interne, la page n'est joignable que depuis le réseau (VPN) ou par l'entrée HTTPS du client.
+8. **Tester** : `pwsh tools/test-reseau-entreprise.ps1` (sonde dans le sous-réseau du serveur MCP, journaux du
+   pare-feu, Application Insights ; preuves dans `%TEMP%`). Avec le hub de test : `-UpdateHub` une fois après le
+   provisionnement du spoke.
+9. **Teams** : `pwsh tools/deploy-agent-entreprise.ps1 -SkipBuild -SkipVersion -PublishPackage appPackage.zip`
+   active l'exception Activity (`enable_m365_public_endpoint`) et télécharge le paquet ; publier par
+   `POST {projet}/agents/<nom>/microsoft365/publish` (voir securite/connectivite.md).
+10. **Refermer la fenêtre** : `azd env set DEPLOYMENT_ALLOWED_IP ""` puis `azd provision`
+    (`publicNetworkAccess=Disabled`).
 ## 10. Nettoyer
 
 ```powershell
