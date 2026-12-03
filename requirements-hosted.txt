@@ -1340,9 +1340,9 @@ opentelemetry-instrumentation-openai-agents-v2==0.1.0 \
     --hash=sha256:1033f4b261ce07f65d197ac0e9c499302c805eae987a6cc4e7f99bb279363477 \
     --hash=sha256:e4e3dfba32bd6eeee0624eca9be54341ab7cc4f7a3bb895354f2f9d6f7afe2f3
     # via microsoft-opentelemetry
-opentelemetry-instrumentation-openai-v2==2.3b0 \
-    --hash=sha256:5de9d70cc9536eea1fe48ea016e0c5f25735fa9a13709076a64b20657fadb6ba \
-    --hash=sha256:c6aca87be0da0289ea1d8167fea4b0f227ea5ef0e90496e2822121e47340d36a
+opentelemetry-instrumentation-openai-v2==2.4b0 \
+    --hash=sha256:571a2febd05b15808d7c777455d5a74c9abe08c694cb9827a98c5b4258f2adf1 \
+    --hash=sha256:c0c65fe4593fdcb466b55c047138ec71d28a5a3f36c3f0c2c5738343daa31d5c
     # via microsoft-opentelemetry
 opentelemetry-instrumentation-psycopg2==0.66b2 \
     --hash=sha256:08db51d772d4653a1cf41ab7764b8760460763d776cd250c5e27d6094546bf4e \
