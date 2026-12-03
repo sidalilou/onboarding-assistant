@@ -3,7 +3,7 @@
 #   uv pip compile mcp-server/requirements.txt --generate-hashes --python-version 3.12 --python-platform x86_64-manylinux_2_28 -o mcp-server/requirements.lock
 mcp==1.30.0
 PyJWT[crypto]==2.15.1
-uvicorn==0.54.0
+uvicorn==0.55.0
 # mock_api/__init__.py importe l'application FastAPI du bouchon ; le serveur MCP n'utilise que le Store.
 fastapi==0.165.0
 tzdata==2026.6
