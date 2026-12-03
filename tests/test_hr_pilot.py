@@ -8,7 +8,7 @@ from types import SimpleNamespace as NS
 import httpx
 
 from agent.app import build_assistant
-from agent.assistant import PROACTIVE_INDEX
+from agent.assistant import PROACTIVE_INDEX, CollectingSink
 from agent.config import Settings
 from agent.hr_desk import HR_ACTION, HR_DEMO, HR_FOLLOW, HRDesk, demo_arrival_date
 from agent.identity import UserIdentity
@@ -19,7 +19,7 @@ from agent.timeline import PARIS, milestones, risks
 from mock_api.app import create_app
 from mock_api.pilot_case import TICKET_ID, PilotCase
 from mock_api.store import Store, parse_user_aliases
-from test_technician_pilot import StateService, ticked
+from test_technician_pilot import StateService, ticked, toggles
 from testkit import action_data, run
 
 TENANT = 'aaaaaaaa-0000-4000-8000-000000000001'
@@ -49,10 +49,19 @@ def pilot(backend=None):
     async def notifier(reference, reply):
         inbox[reference['oid']].append(reply)
 
+    # Même câblage que l'hôte (`hosting/server.py`).
+    assistant.workstation_gate = True
     tech.on_change = lambda: assistant.notify_user(PROFILES.newcomer, notifier)
     tech.on_event = lambda event: hr.notify_event(event, send)
     hr.on_event = lambda event: tech.alert(event, send)
+    hr.on_change = tech.on_change
     assistant.on_ticket_created = lambda event: tech.alert(event, send)
+
+    async def handover_answer(event):
+        await hr.notify_event(event, send)
+        await tech.alert(event, send)
+
+    assistant.on_handover_answer = handover_answer
     return NS(tech=tech, hr=hr, assistant=assistant, inbox=inbox, send=send, notifier=notifier, cards=cards,
               transport=transport)
 
@@ -107,20 +116,28 @@ def test_hr_declares_camille_then_support_and_newcomer_are_notified_at_the_right
         created = await p.hr.turn(INES, action_data(preview.cards, HR_ACTION))
         await settle(p)
         assert f'Arrivée déclarée : {REFERENCE}' in created.text and 'Dans les temps' in created.text
+        assert 'créé dans l’ITSM' in created.text
         frise = json.dumps(created.cards, ensure_ascii=False)
         assert 'Frise d’arrivée' in frise and 'Déclaration RH' in frise and 'Remise du PC' in frise
+        for owner in ('Responsable : RH', 'Responsable : Automatisation (annuaire)', 'Responsable : Technicien',
+                      'Responsable : Nouvel arrivant, attestée à la remise'):
+            assert owner in frise
         # Le technicien est prévenu dans Teams ; Camille n'a pas encore de compte, donc rien pour elle.
         alert, = p.inbox[ALAN.object_id]
         assert 'déclarée par les RH' in alert.text and action_data(alert.cards, DOSSIER)['ticketId'] == TICKET_ID
         assert p.inbox[CAMILLE.object_id] == []
         screen = await p.tech.turn(ALAN, action_data(alert.cards, DOSSIER))
-        assert REFERENCE in screen.text and '0/5' in screen.text
-        await p.tech.turn(ALAN, ticked(screen.cards))
+        # Le compte n'est pas validé à la main : automatisation de l'annuaire à J-7 (simulable en démo).
+        assert REFERENCE in screen.text and '0/5' in screen.text and 'automatisation' in screen.text
+        assert not toggles(screen.cards) and 'Valider' not in json.dumps(screen.cards, ensure_ascii=False)
+        await p.tech.turn(ALAN, action_data(screen.cards, ACTION))
         await settle(p)
-        # Compte créé : premier point pour Camille, frise à jour pour les RH.
-        assert len(p.inbox[CAMILLE.object_id]) == 1 and '1/5' in p.inbox[CAMILLE.object_id][0].text
+        # Compte créé : premier message (court) pour Camille, frise à jour pour les RH.
+        welcome, = p.inbox[CAMILLE.object_id]
+        assert 'Bienvenue' in welcome.text and 'mobile ou web' in welcome.text and '1/5' in welcome.text
+        assert 'start_request' not in json.dumps(welcome.cards) and 'list_tickets' not in json.dumps(welcome.cards)
         update, = p.inbox[INES.object_id]
-        assert 'Création du compte » validée' in update.text and '1/5' in update.text
+        assert 'automatisation de l’annuaire' in update.text and '1/5' in update.text
         again = await p.hr.turn(INES, action_data(preview.cards, HR_ACTION))
         assert REFERENCE in again.text and len(p.inbox[ALAN.object_id]) == 1  # Double clic : une seule alerte.
     run(scenario())
@@ -144,7 +161,7 @@ def test_delay_reaches_hr_who_follows_up_with_support_without_any_step_change():
         assert 'Retard signalé aux RH' in done.text and '1/5' in done.text
         assert 'Carte remplacée' in (await p.tech.turn(ALAN, signal)).text  # Usage unique.
         alert, = p.inbox[INES.object_id]
-        assert 'Retard signalé par le support' in alert.text and 'rupture' in alert.text and 'jeudi' in alert.text
+        assert 'Retard signalé par le technicien' in alert.text and 'rupture' in alert.text and 'jeudi' in alert.text
         assert 'En retard : Préparation du matériel' in json.dumps(alert.cards, ensure_ascii=False)
         # La relance RH : tracée dans le dossier, le technicien est prévenu, aucune étape ne change.
         follow = await p.hr.turn(INES, action_data(alert.cards, HR_FOLLOW))
@@ -245,3 +262,98 @@ def test_timeline_marks_overdue_signalled_and_completed_steps():
     assert rows['hardware'].state == 'late' and rows['hardware'].when == 'avant le 09/01'
     assert rows['software'].state == 'signalled' and rows['software'].note == 'licence'
     assert rows['charter'].state == 'todo' and [r.key for r in risks(list(rows.values()))] == ['hardware', 'software']
+
+
+def test_hr_confirms_for_the_newcomer_after_a_phone_call_and_a_decline_brings_a_new_proposal():
+    async def scenario():
+        from dataclasses import replace
+
+        from agent.hr_desk import HR_CONFIRM, HR_INVITE, HR_PLAN, HR_PLAN_PICK, HR_PLAN_SEND
+        from agent.timeline import handover
+        p = pilot()
+        await p.cards.set(PROACTIVE_INDEX, {'oids': {CAMILLE.object_id: {'tenant': TENANT}}})
+        await p.cards.set('conversation:' + CAMILLE.object_id, {'oid': CAMILLE.object_id})
+        preview = await p.hr.turn(INES, action_data((await p.hr.turn(INES, None, 'bonjour')).cards, HR_DEMO))
+        await p.hr.turn(INES, action_data(preview.cards, HR_ACTION))
+        early = await p.hr.turn(INES, {'action': HR_PLAN})
+        assert 'pas encore prêt' in early.text  # Les RH proposent la réunion quand le PC est prêt.
+        screen = await p.tech.turn(ALAN, {'action': DOSSIER, 'ticketId': TICKET_ID})
+        for _ in range(3):  # Compte (automatisation simulée), matériel, logiciels.
+            screen = await p.tech.turn(ALAN, ticked(screen.cards))
+        await settle(p)
+
+        async def propose():
+            slots = await p.hr.turn(INES, {'action': HR_PLAN})
+            pick = await p.hr.turn(INES, action_data(slots.cards, HR_PLAN_PICK))
+            reply = await p.hr.turn(INES, action_data(pick.cards, HR_PLAN_SEND))
+            await settle(p)
+            return reply
+
+        sent = await propose()
+        assert action_data(sent.cards, HR_CONFIRM) and 'OpenUrl' not in json.dumps(sent.cards)
+        with_invite = [a for c in sent.cards for a in c['actions'] if a['data'].get('action') == HR_INVITE]
+        assert not with_invite  # Pas d'invitation avant l'accord.
+        # Camille demande un autre créneau : les RH sont prévenues et peuvent reproposer.
+        arrivante = replace(CAMILLE, name='Camille Test')
+        proposal = p.inbox[CAMILLE.object_id][-1]
+        form = await p.assistant.on_card_action(arrivante, action_data(proposal.cards, 'request_other_slot'),
+                                                CollectingSink())
+        declined = {**action_data(form.cards, 'decline_handover_slot'), 'note': 'Plutôt l’après-midi'}
+        await p.assistant.on_card_action(arrivante, declined, CollectingSink())
+        await settle(p)
+        told = p.inbox[INES.object_id][-1]
+        assert 'demande un autre créneau' in told.text and 'après-midi' in told.text and action_data(told.cards, HR_PLAN)
+        assert 'demande un autre créneau' in p.inbox[ALAN.object_id][-1].text
+        sent = await propose()
+        # Sans réponse de Camille (pas de poste), confirmation par les RH après un appel, tracée dans le dossier.
+        before = len(p.inbox[CAMILLE.object_id])
+        offer = await p.hr.turn(INES, action_data(sent.cards, HR_CONFIRM))
+        done = await p.hr.turn(INES, action_data(offer.cards, HR_ACTION))
+        await settle(p)
+        assert 'accord obtenu par téléphone' in done.text and action_data(done.cards, HR_INVITE)
+        async with p.hr._client() as http:
+            detail = await p.hr._detail(http, TICKET_ID)
+        assert handover(detail)['status'] == 'accepted' and handover(detail)['by'] == 'hr'
+        assert any('par les RH pour le nouvel arrivant' in c['body'] for c in detail['comments'])
+        assert len(p.inbox[CAMILLE.object_id]) == before + 1 and 'RH' in p.inbox[CAMILLE.object_id][-1].text
+        assert 'accord transmis par les RH' in p.inbox[ALAN.object_id][-1].text
+        assert 'Carte remplacée' in (await p.hr.turn(INES, action_data(offer.cards, HR_ACTION))).text
+    run(scenario())
+
+
+def test_routine_creates_the_account_at_j_minus_7_like_the_directory_automation():
+    async def scenario():
+        p = pilot()
+        soon = datetime.now(PARIS).date() + timedelta(days=5)
+        later = datetime.now(PARIS).date() + timedelta(days=20)
+        for name, day in (('Jordan Martin', soon), ('Noa Bernard', later)):
+            preview = await p.hr.turn(INES, None, f'Déclare l’arrivée de {name} le {day:%d/%m/%Y}')
+            await p.hr.turn(INES, action_data(preview.cards, HR_ACTION))
+        await settle(p)
+        p.inbox[ALAN.object_id].clear()
+        p.inbox[INES.object_id].clear()
+        stats = await p.tech.automation_sweep(p.send)
+        await settle(p)
+        assert stats['automated'] == 1  # J-7 atteint pour Jordan seulement ; POC-10 a déjà son compte.
+        assert 'Compte de Jordan Martin créé par l’automatisation' in p.inbox[ALAN.object_id][-1].text
+        assert 'automatisation de l’annuaire' in p.inbox[INES.object_id][-1].text
+        assert (await p.tech.automation_sweep(p.send))['automated'] == 0
+    run(scenario())
+
+
+def test_arrival_without_a_pilot_teams_account_is_handed_over_on_technician_attestation():
+    async def scenario():
+        p = pilot()
+        day = datetime.now(PARIS).date() + timedelta(days=20)
+        preview = await p.hr.turn(INES, None, f'Déclare l’arrivée de Jordan Martin le {day:%d/%m/%Y}')
+        created = await p.hr.turn(INES, action_data(preview.cards, HR_ACTION))
+        await settle(p)
+        jordan = next(a for c in created.cards for a in c['actions'] if a['data'].get('ticketId'))['data']['ticketId']
+        screen = await p.tech.turn(ALAN, {'action': DOSSIER, 'ticketId': jordan})
+        for _ in range(3):  # Compte (automatisation), matériel, logiciels.
+            screen = await p.tech.turn(ALAN, ticked(screen.cards))
+        # Pas de compte Teams du pilote pour accepter un créneau : la remise reste attestée par le technicien.
+        assert toggles(screen.cards)[0] == 'chk_pc_handover_1'
+        frise = await p.hr.turn(INES, {'action': 'pilot_hr_timeline', 'ticketId': jordan})
+        assert 'convenu par les RH et le technicien' in json.dumps(frise.cards, ensure_ascii=False)
+    run(scenario())

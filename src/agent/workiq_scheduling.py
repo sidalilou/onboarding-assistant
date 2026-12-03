@@ -68,6 +68,8 @@ class Availability:
     endpoint: str = ''
     # Créneaux communes calculés par Outlook (FindMeetingTimes) : organisateur et arrivant libres.
     suggested: list[tuple[datetime, datetime]] = field(default_factory=list)
+    # Autres participants résolus (nom, adresse), par exemple le technicien pour la réunion de remise.
+    others: list[tuple[str, str]] = field(default_factory=list)
 
 
 def _graph_dt(value: dict[str, Any] | None) -> datetime | None:
@@ -327,13 +329,14 @@ class WorkIQScheduler:
         first = results[0] if isinstance(results[0], dict) else {}
         return {'statusCode': first.get('statusCode'), 'id': (first.get('data') or {}).get('id')}
 
-    async def availability(self, me_oid: str, guest_oid: str, start: datetime, end: datetime) -> Availability:
+    async def availability(self, me_oid: str, guest_oid: str, start: datetime, end: datetime,
+                           others: tuple[str, ...] = ()) -> Availability:
         consent: WorkIQConsentRequired | None = None
         # La dernière toolbox qui a répondu est essayée en premier (OAuth dans Teams, Entra ailleurs).
         for endpoint in sorted(self.endpoints, key=lambda e: e != self.endpoint):
             self.endpoint = endpoint
             try:
-                found = await self._availability(me_oid, guest_oid, start, end)
+                found = await self._availability(me_oid, guest_oid, start, end, others)
                 found.endpoint = endpoint
                 # Le consentement à l'agenda est demandé ici aussi : l'invitation en dépend.
                 await self._common_slots(found, start, end)
@@ -349,13 +352,17 @@ class WorkIQScheduler:
         self.endpoint = self.endpoints[0]
         raise consent or WorkIQUnavailable('all_endpoints_failed')
 
-    async def _availability(self, me_oid: str, guest_oid: str, start: datetime, end: datetime) -> Availability:
+    async def _availability(self, me_oid: str, guest_oid: str, start: datetime, end: datetime,
+                            others: tuple[str, ...] = ()) -> Availability:
         window = (f"startDateTime={start.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
                   f"&endDateTime={end.astimezone(timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
                   '&$select=start,end,showAs,isCancelled&$top=100')
         paths = ['/me?$select=id,displayName,mail', f'/me/calendarView?{window}',
                  f'/users/{guest_oid}?$select=id,displayName,mail', f'/users/{guest_oid}/calendarView?{window}',
                  *(f'{g}/calendarView?{window}' for g in self.shared_calendars)]
+        extra = len(paths)
+        for oid in others:
+            paths += [f'/users/{oid}?$select=id,displayName,mail', f'/users/{oid}/calendarView?{window}']
         results = (await self._call('fetch', {'entityUrls': paths})).get('results')
         if not isinstance(results, list) or len(results) != len(paths):
             raise WorkIQUnavailable('fetch_shape')
@@ -379,6 +386,16 @@ class WorkIQScheduler:
             if ok(i):
                 found.busy += _busy(results[i]['data'].get('value'))
                 found.sources.append('l’agenda partagé du support')
+        for n, oid in enumerate(others):
+            profile, calendar = extra + 2 * n, extra + 2 * n + 1
+            person = results[profile].get('data') if ok(profile) else None
+            # Participant facultatif : profil illisible ou autre identité = simplement ignoré.
+            if not person or (person.get('id') or '').lower() != oid.lower() or not person.get('mail'):
+                continue
+            found.others.append((person.get('displayName') or '', person['mail']))
+            if ok(calendar):
+                found.busy += _busy(results[calendar]['data'].get('value'))
+                found.sources.append(f"l’agenda de {person.get('displayName') or 'un participant'}")
         return found
 
     async def _common_slots(self, found: Availability, start: datetime, end: datetime) -> None:
@@ -387,7 +404,8 @@ class WorkIQScheduler:
             return
         try:
             data, _ = await self._calendar('FindMeetingTimes', {
-                'attendeeEmails': [found.guest_mail], 'meetingDuration': f'PT{SLOT_MINUTES}M',
+                'attendeeEmails': [found.guest_mail, *(mail for _, mail in found.others)],
+                'meetingDuration': f'PT{SLOT_MINUTES}M',
                 'startDateTime': start.astimezone(PARIS).strftime('%Y-%m-%dT09:00:00'),
                 'endDateTime': end.astimezone(PARIS).strftime('%Y-%m-%dT17:30:00'),
                 'timeZone': 'Romance Standard Time', 'maxCandidates': 20, 'isOrganizerOptional': False,
@@ -403,10 +421,11 @@ class WorkIQScheduler:
             found.sources.append(f"la disponibilité de {found.guest_name or 'l’arrivant'} (Outlook)")
 
     async def invite(self, *, subject: str, html: str, start: datetime, end: datetime, attendee: tuple[str, str],
-                     location: str, transaction_id: str, endpoint: str = '') -> dict[str, Any]:
+                     location: str, transaction_id: str, endpoint: str = '',
+                     others: tuple[tuple[str, str], ...] = ()) -> dict[str, Any]:
         if self.calendar_endpoint:
-            return await self._calendar_invite(subject=subject, html=html, start=start, end=end, attendee=attendee,
-                                               location=location)
+            return await self.create_event(subject=subject, html=html, start=start, end=end,
+                                           attendees=[attendee[1], *(mail for _, mail in others)], location=location)
         if endpoint in self.endpoints:
             self.endpoint = endpoint
         body = {'subject': subject, 'body': {'contentType': 'HTML', 'content': html},
@@ -414,7 +433,8 @@ class WorkIQScheduler:
                 'end': {'dateTime': end.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S'), 'timeZone': 'UTC'},
                 'location': {'displayName': location}, 'showAs': 'busy', 'isReminderOn': True,
                 'reminderMinutesBeforeStart': 30, 'responseRequested': True, 'transactionId': transaction_id,
-                'attendees': [{'type': 'required', 'emailAddress': {'name': attendee[0], 'address': attendee[1]}}]}
+                'attendees': [{'type': 'required', 'emailAddress': {'name': name, 'address': mail}}
+                              for name, mail in (attendee, *others)]}
         try:
             result = await self._call('create_entity', {'parentUrl': '/me/events',
                                                         'jsonBody': json.dumps(body, ensure_ascii=False)})
@@ -429,12 +449,6 @@ class WorkIQScheduler:
                 raise WorkIQUnavailable(f'create_{status}')
             raise WorkIQUncertain()
         return event
-
-    async def _calendar_invite(self, *, subject: str, html: str, start: datetime, end: datetime,
-                               attendee: tuple[str, str], location: str) -> dict[str, Any]:
-        """CreateEvent : l'événement est créé dans l'agenda de l'organisateur, Outlook envoie l'invitation."""
-        return await self.create_event(subject=subject, html=html, start=start, end=end, attendees=[attendee[1]],
-                                       location=location)
 
     async def find_meeting_times(self, attendees: list[str], start: datetime, end: datetime, *,
                                  minutes: int = SLOT_MINUTES) -> list[tuple[datetime, datetime]]:

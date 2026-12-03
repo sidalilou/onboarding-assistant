@@ -3,5 +3,6 @@
   "arrivalDateLabel": "lundi 7 septembre",
   "caseReference": "POC-10",
   "done": 2,
-  "total": 5
+  "total": 5,
+  "withWorkstation": false
 }

@@ -215,7 +215,7 @@ toolbox ni connexion Foundry n'est utilisée. C'est le mode à retenir en mode e
 ne sont pas prises en charge dans un projet isolé). Le mode toolbox reste le défaut tant que le mode direct
 n'est pas validé dans Teams.
 
-Prérequis : le pilote à deux profils (`MOCK_USER_ALIASES`) et le serveur MCP avec le pont Copilot (étape 9,
+Prérequis : le pilote (`MOCK_USER_ALIASES`, profils RH, technicien et nouvel arrivant) et le serveur MCP avec le pont Copilot (étape 9,
 `COPILOT_BRIDGE_KEY`) : la page de connexion est hébergée par ce serveur.
 
 1. Reprendre l'application Entra ci-dessus (mêmes permissions déléguées et consentement administrateur).
@@ -241,7 +241,7 @@ Prérequis : le pilote à deux profils (`MOCK_USER_ALIASES`) et le serveur MCP a
    Vérifier avec l'invocation `pilot_status` : `"workiqMode": "direct"` et `"workiqDirect": true`.
 4. Dans Teams, ouvrir l'espace technicien ou RH et poser une question (« Où est la procédure MFA ? ») : la
    carte **Autoriser Work IQ** ouvre la page de connexion ; se connecter avec le même compte que dans Teams,
-   fermer l'onglet, puis cliquer **Réessayer**. La planification (« Planifier la remise du PC ») et les
+   fermer l'onglet, puis cliquer **Réessayer**. La réunion de remise (« Proposer la réunion de remise », espace RH) et les
    demandes libres (« Trouve un créneau avec <adresse> mardi pour un point d'accueil ») utilisent le même
    jeton ; une proposition d'événement n'est créée qu'après **Envoyer l'invitation** sur la carte.
 

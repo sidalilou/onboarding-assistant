@@ -14,14 +14,15 @@ s'appuie sur **Work IQ** pour l'agenda et la recherche Microsoft 365.
 
 | Profil | Dans Teams / Copilot |
 | --- | --- |
-| **RH** | Déclare une arrivée en langage naturel (aperçu avant création), suit une frise d'avancement avec échéances, reçoit les alertes de retard, relance le support, planifie l'accueil avec Work IQ. |
-| **Technicien** | Tableau de bord des arrivées et de la file support, valide chaque étape avec ses contrôles, signale un retard, planifie la remise du PC (créneaux communs et invitation Outlook via Work IQ). |
-| **Nouvel arrivant** | Suit son dossier, obtient des réponses citées depuis la base documentaire, crée une demande de support après confirmation d'un brouillon, bloque un créneau dans son agenda. |
+| **RH** | Déclare une arrivée en langage naturel (aperçu avant création, ticket créé dans l'ITSM), suit une frise d'avancement avec le responsable de chaque étape, reçoit les alertes de retard, relance le support, propose la réunion de remise du PC (créneaux Work IQ) et envoie l'invitation Outlook une fois le créneau accepté. Ne valide aucune étape technique. |
+| **Technicien** | Tableau de bord des arrivées et de la file support, prépare le matériel et les logiciels (contrôles obligatoires), signale un retard, voit le compte créé par l'automatisation à J-7, remet le PC au rendez-vous confirmé et atteste la charte signée. |
+| **Nouvel arrivant** | Sans poste avant la remise : reçoit un accueil court et le créneau de remise, qu'il accepte ou refuse depuis Teams mobile ou web. Après la remise : suit son dossier, obtient des réponses citées, crée une demande de support après confirmation d'un brouillon. |
 
 Fonctions transverses :
 
-- **Notifications Teams** croisées (arrivée déclarée, étape validée, retard, relance, nouvelle demande) et
-  routine Foundry qui détecte les échéances dépassées.
+- **Notifications Teams** croisées (arrivée déclarée, compte créé, étape validée, retard, relance, créneau
+  proposé puis accepté, nouvelle demande) et routine Foundry qui simule l'automatisation du compte à J-7 et
+  détecte les échéances dépassées.
 - **Recherche Work IQ** (SharePoint, OneDrive, Outlook, Teams) pour les RH et les techniciens, avec les
   droits délégués de la personne.
 - **Un seul agent** publié nativement par Foundry dans Teams et Microsoft 365 Copilot, enregistré dans le
@@ -65,7 +66,7 @@ python -m pytest -q
 La répétition du parcours complet en console, sans Teams ni Azure :
 
 ```powershell
-python -m pytest -s -q tests/test_parcours_deux_profils.py
+python -m pytest -s -q tests/test_parcours_trois_profils.py
 ```
 
 Voir [docs/developpement-local.md](docs/developpement-local.md) pour lancer le bouchon et l'agent en local.

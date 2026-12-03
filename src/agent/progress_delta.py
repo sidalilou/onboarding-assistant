@@ -27,7 +27,8 @@ def progress_snapshot(result: dict[str, Any]) -> ProgressSnapshot:
         "total": progress["total"],
         "tasks": {task["label"]: task["state"] for task in progress["tasks"]},
         "nextStep": progress["nextStepLabel"],
-        "slot": {key: slot[key] for key in ("slotDateLabel", "slotStartLabel", "slotEndLabel", "locationLabel")}
+        "slot": {key: slot[key] for key in ("slotDateLabel", "slotStartLabel", "slotEndLabel", "locationLabel",
+                                            "slotState", "slotStatusLabel") if key in slot}
         if slot else None,
     }
 

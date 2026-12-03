@@ -1,6 +1,9 @@
 {
   "ticketReference": "POC-10",
-  "handoverStatus": "proposed",
+  "slotState": "proposed",
+  "slotProposed": true,
+  "slotStart": "2026-09-07T07:30:00Z",
+  "slotStatusLabel": "Créneau proposé — non réservé dans votre agenda",
   "slotDateLabel": "lundi 7 septembre",
   "slotStartLabel": "09:30",
   "slotEndLabel": "10:00",

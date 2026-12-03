@@ -48,6 +48,7 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str], ...] = tuple(
         ('POST', f'/api/tickets/{ID}/comments', 'itsm_comment'),
         ('PATCH', f'/api/tickets/{ID}/tasks/{ID}', 'itsm_update_task'),
         ('POST', f'/api/tickets/{ID}/handover', 'itsm_propose_handover'),
+        ('POST', f'/api/tickets/{ID}/handover/response', 'itsm_respond_handover'),
         ('POST', '/api/onboarding', 'itsm_create_onboarding'),
         ('GET', '/api/health/ready', 'itsm_ready'),
     ))
@@ -166,6 +167,9 @@ def _arguments(tool: str, ids: tuple[str, ...], request: httpx.Request) -> dict[
     if tool == 'itsm_propose_handover':
         return {'ticket_id': ids[0], 'expected_version': body.get('expectedVersion'),
                 'start_at': body.get('startAt'), 'end_at': body.get('endAt')}
+    if tool == 'itsm_respond_handover':
+        return {'ticket_id': ids[0], 'expected_version': body.get('expectedVersion'), 'accept': body.get('accept'),
+                'note': body.get('note'), 'on_behalf': bool(body.get('onBehalf', False))}
     if tool == 'itsm_create_onboarding':
         return {'arrival': body, 'idempotency_key': request.headers.get('Idempotency-Key')}
     return {}

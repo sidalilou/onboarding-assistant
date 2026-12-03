@@ -101,7 +101,8 @@ def test_detail_shows_progress_but_never_internal_notes(client):
     assert error is None
     assert detail["avancement"] == "2/5 étapes"
     assert detail["prochaineEtape"] == "Installation des logiciels"
-    assert detail["remisePc"]["statut"] == "créneau proposé par le support, non confirmé dans l'agenda"
+    assert detail["remisePc"]["statut"] == ("créneau proposé par les RH, non confirmé tant que le nouvel arrivant ne "
+                                            "l'a pas accepté")
     dumped = json.dumps(detail, ensure_ascii=False)
     assert "Note interne" not in dumped and "Résumé interne" not in dumped
     assert [c["message"] for c in detail["commentaires"]] == ["Votre matériel est prêt."]

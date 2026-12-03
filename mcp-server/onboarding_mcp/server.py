@@ -41,7 +41,7 @@ ERRORS = {
     "not_found": "Demande introuvable ou non visible pour vous.",
     "rate_limited": "Trop de requêtes, réessayez dans une minute.",
     "idempotency_conflict": "Cette clé d'idempotence a déjà servi pour une autre demande.",
-    "onboarding_category": "Les dossiers d'arrivée sont créés par le support, pas par le collaborateur.",
+    "onboarding_category": "Les dossiers d'arrivée sont déclarés par les RH, pas par le collaborateur.",
     "invalid_category": "Catégorie inconnue.",
 }
 STATUTS = {"new": "nouvelle", "in_progress": "en cours", "waiting": "en attente", "resolved": "résolue", "closed": "clôturée"}
@@ -83,11 +83,12 @@ def _ticket_view(record: dict[str, Any]) -> dict[str, Any]:
     onboarding = record.get("onboarding") or {}
     if onboarding:
         view["arrivee"] = {"date": onboarding.get("arrivalDate"), "lieu": onboarding.get("location")}
-    if onboarding.get("handoverStartAt"):
+    if onboarding.get("handoverStartAt") and onboarding.get("handoverStatus") in ("proposed", "accepted"):
         view["remisePc"] = {
             "debut": onboarding["handoverStartAt"],
             "fin": onboarding["handoverEndAt"],
-            "statut": "créneau proposé par le support, non confirmé dans l'agenda",
+            "statut": "rendez-vous confirmé (créneau accepté)" if onboarding.get("handoverStatus") == "accepted"
+            else "créneau proposé par les RH, non confirmé tant que le nouvel arrivant ne l'a pas accepté",
         }
     view["commentaires"] = [
         {"auteur": c["author"], "le": c["createdAt"], "message": c["body"]}

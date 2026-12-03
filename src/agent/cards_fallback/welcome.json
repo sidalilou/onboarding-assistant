@@ -2,39 +2,146 @@
   "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
   "type": "AdaptiveCard",
   "version": "1.5",
-  "msteams": { "width": "Full" },
+  "msteams": {
+    "width": "Full"
+  },
   "body": [
-    { "type": "TextBlock", "text": "Bienvenue ${firstName} 👋", "weight": "Bolder", "size": "Large", "wrap": true },
-    { "type": "TextBlock", "text": "Je suis votre assistant d'accueil. Je vous accompagne jusqu'à votre installation, prévue le ${arrivalDateLabel}.", "wrap": true },
+    {
+      "type": "TextBlock",
+      "text": "Bienvenue ${firstName} 👋",
+      "weight": "Bolder",
+      "size": "Large",
+      "wrap": true
+    },
+    {
+      "type": "TextBlock",
+      "text": "Je suis votre assistant d'accueil. Je vous accompagne jusqu'à votre installation, prévue le ${arrivalDateLabel}.",
+      "wrap": true
+    },
     {
       "type": "FactSet",
       "facts": [
-        { "title": "Dossier", "value": "${caseReference}" },
-        { "title": "Avancement", "value": "${done}/${total} étapes terminées" }
+        {
+          "title": "Dossier",
+          "value": "${caseReference}"
+        },
+        {
+          "title": "Avancement",
+          "value": "${done}/${total} étapes terminées"
+        }
       ]
     },
     {
       "type": "ColumnSet",
       "spacing": "Medium",
       "columns": [
-        { "type": "Column", "width": "stretch", "items": [
-          { "type": "TextBlock", "text": "📍 **Suivi**\nOù en est votre arrivée, étape par étape", "wrap": true, "size": "Small" }
-        ] },
-        { "type": "Column", "width": "stretch", "items": [
-          { "type": "TextBlock", "text": "📚 **Réponses sourcées**\nÀ partir de la documentation validée", "wrap": true, "size": "Small" }
-        ] },
-        { "type": "Column", "width": "stretch", "items": [
-          { "type": "TextBlock", "text": "🎫 **Demandes**\nPréparées par moi, envoyées par vous", "wrap": true, "size": "Small" }
-        ] }
+        {
+          "type": "Column",
+          "width": "stretch",
+          "items": [
+            {
+              "type": "TextBlock",
+              "text": "📍 **Suivi**\nOù en est votre arrivée, étape par étape",
+              "wrap": true,
+              "size": "Small"
+            }
+          ]
+        },
+        {
+          "type": "Column",
+          "width": "stretch",
+          "items": [
+            {
+              "type": "TextBlock",
+              "text": "📚 **Réponses sourcées**\nÀ partir de la documentation validée",
+              "wrap": true,
+              "size": "Small"
+            }
+          ]
+        },
+        {
+          "type": "Column",
+          "width": "stretch",
+          "items": [
+            {
+              "type": "TextBlock",
+              "text": "🎫 **Demandes**\nPréparées par moi, envoyées par vous",
+              "wrap": true,
+              "size": "Small"
+            }
+          ],
+          "$when": "${withWorkstation}"
+        },
+        {
+          "type": "Column",
+          "width": "stretch",
+          "$when": "${!withWorkstation}",
+          "items": [
+            {
+              "type": "TextBlock",
+              "text": "💻 **Remise du PC**\nCréneau proposé par les RH, à accepter ici",
+              "wrap": true,
+              "size": "Small"
+            }
+          ]
+        }
       ]
     },
-    { "type": "TextBlock", "text": "Je vous préviens ici dès que votre dossier avance. Je ne crée rien sans votre confirmation.", "isSubtle": true, "size": "Small", "wrap": true, "spacing": "Medium" }
+    {
+      "type": "TextBlock",
+      "$when": "${!withWorkstation}",
+      "text": "Votre poste vous sera remis le jour de votre arrivée. D’ici là, ce fil se lit sur Teams mobile ou web ; les demandes au support seront disponibles après la remise.",
+      "isSubtle": true,
+      "size": "Small",
+      "wrap": true
+    },
+    {
+      "type": "TextBlock",
+      "text": "Je vous préviens ici dès que votre dossier avance. Je ne crée rien sans votre confirmation.",
+      "isSubtle": true,
+      "size": "Small",
+      "wrap": true,
+      "spacing": "Medium"
+    }
   ],
   "actions": [
-    { "type": "Action.Submit", "title": "Mon premier jour", "style": "positive", "data": { "action": "show_briefing" } },
-    { "type": "Action.Submit", "title": "💻 Remise du PC", "data": { "action": "show_handover" } },
-    { "type": "Action.Submit", "title": "📋 Mes demandes", "data": { "action": "list_tickets" } },
-    { "type": "Action.Submit", "title": "📚 Questions fréquentes", "data": { "action": "faq" } },
-    { "type": "Action.Submit", "title": "🆘 J'ai besoin d'aide", "data": { "action": "start_request" } }
+    {
+      "type": "Action.Submit",
+      "title": "Mon premier jour",
+      "style": "positive",
+      "data": {
+        "action": "show_briefing"
+      }
+    },
+    {
+      "type": "Action.Submit",
+      "title": "💻 Remise du PC",
+      "data": {
+        "action": "show_handover"
+      }
+    },
+    {
+      "type": "Action.Submit",
+      "title": "📋 Mes demandes",
+      "data": {
+        "action": "list_tickets"
+      },
+      "$when": "${withWorkstation}"
+    },
+    {
+      "type": "Action.Submit",
+      "title": "📚 Questions fréquentes",
+      "data": {
+        "action": "faq"
+      }
+    },
+    {
+      "type": "Action.Submit",
+      "title": "🆘 J'ai besoin d'aide",
+      "data": {
+        "action": "start_request"
+      },
+      "$when": "${withWorkstation}"
+    }
   ]
 }

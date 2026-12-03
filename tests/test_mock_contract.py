@@ -133,6 +133,43 @@ def test_task_update_is_support_only_and_versioned():
     assert store.ticket_by_reference("POC-10")["ticket"]["done"] == 3
 
 
+def test_handover_is_proposed_by_hr_and_only_answered_by_the_newcomer_or_hr_on_their_behalf():
+    store = Store.seeded(rate_limit_per_minute=None)
+    hr, collab, other, support = (client(u, store) for u in ("rh", "collaborateur", "autre-collaborateur", "support"))
+    onboarding = store.ticket_by_reference("POC-10")["onboarding"]
+    slot = {"startAt": "2099-01-05T09:30:00Z", "endAt": "2099-01-05T10:00:00Z"}
+    url = f"/api/tickets/{POC10}/handover"
+    # Proposer : RH (support en repli), jamais le nouvel arrivant ; les RH ne valident aucune étape technique.
+    assert collab.post(url, json={**slot, "expectedVersion": 1}, headers=csrf(collab)).status_code == 403
+    assert hr.post(url, json={**slot, "expectedVersion": 1}, headers=csrf(hr)).status_code == 204
+    assert (onboarding["handoverStatus"], onboarding["handoverAnsweredBy"]) == ("proposed", None)
+    task = stable_id("task:POC-10:software")
+    assert hr.patch(f"/api/tickets/{POC10}/tasks/{task}", json={"expectedVersion": 1, "done": True},
+                    headers=csrf(hr)).status_code == 403
+    answer = url + "/response"
+    version = onboarding["version"]
+    # Répondre : le bénéficiaire seulement ; un autre collaborateur ne voit même pas le dossier.
+    assert other.post(answer, json={"expectedVersion": version, "accept": True}, headers=csrf(other)).status_code == 404
+    assert support.post(answer, json={"expectedVersion": version, "accept": True},
+                        headers=csrf(support)).status_code == 403
+    assert collab.post(answer, json={"expectedVersion": version, "accept": True, "onBehalf": True},
+                       headers=csrf(collab)).status_code == 403
+    assert collab.post(answer, json={"expectedVersion": version - 1, "accept": True},
+                       headers=csrf(collab)).status_code == 409
+    assert collab.post(answer, json={"expectedVersion": version, "accept": False, "note": "Plutôt l'après-midi"},
+                       headers=csrf(collab)).status_code == 204
+    assert (onboarding["handoverStatus"], onboarding["handoverAnsweredBy"]) == ("declined", "newcomer")
+    assert "Plutôt l'après-midi" in store.ticket_by_reference("POC-10")["comments"][-1]["body"]
+    # Plus rien à accepter tant que les RH n'ont pas reproposé.
+    assert collab.post(answer, json={"expectedVersion": onboarding["version"], "accept": True},
+                       headers=csrf(collab)).status_code == 409
+    assert hr.post(url, json={**slot, "expectedVersion": onboarding["version"]}, headers=csrf(hr)).status_code == 204
+    assert hr.post(answer, json={"expectedVersion": onboarding["version"], "accept": True, "onBehalf": True,
+                                 "note": "accord obtenu par téléphone"}, headers=csrf(hr)).status_code == 204
+    assert (onboarding["handoverStatus"], onboarding["handoverAnsweredBy"]) == ("accepted", "hr")
+    assert "par les RH pour le nouvel arrivant" in store.ticket_by_reference("POC-10")["comments"][-1]["body"]
+
+
 def test_rate_limit_returns_429_with_retry_after():
     c = client(store=Store.seeded(rate_limit_per_minute=2))
     assert c.get("/api/categories").status_code == 200

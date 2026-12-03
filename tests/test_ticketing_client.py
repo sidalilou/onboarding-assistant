@@ -1,4 +1,4 @@
-"""Le client HTTP de l'agent est limité aux 6 opérations collaborateur (allow-list stricte)."""
+"""Le client HTTP de l'agent est limité aux 7 opérations collaborateur (allow-list stricte)."""
 
 from __future__ import annotations
 
@@ -32,8 +32,9 @@ def make_client() -> tuple[TicketingClient, Recorder, Store]:
     return TicketingClient(BASE_URL, transport=recorder), recorder, store
 
 
-def test_allow_list_is_exactly_the_six_collaborator_operations():
-    assert set(ALLOWED_OPERATIONS) == {"session", "categories", "tickets", "createRequest", "ticket", "comment"}
+def test_allow_list_is_exactly_the_seven_collaborator_operations():
+    assert set(ALLOWED_OPERATIONS) == {"session", "categories", "tickets", "createRequest", "ticket", "comment",
+                                       "respondHandover"}
 
 
 @pytest.mark.parametrize(
@@ -45,6 +46,9 @@ def test_allow_list_is_exactly_the_six_collaborator_operations():
         ("tickets", {"query": {"assignee": "x"}}),
         ("comment", {"path_params": {"id": POC9}, "body": {"body": "x", "internal": True}}),
         ("comment", {"path_params": {"id": "POC-9"}, "body": {"body": "x"}}),
+        # Répondre pour un tiers (accord par téléphone) est réservé aux RH, jamais à l'agent du collaborateur.
+        ("respondHandover", {"path_params": {"id": POC10_ID}, "body": {"expectedVersion": 1, "accept": True, "onBehalf": True}}),
+        ("proposeHandover", {"path_params": {"id": POC10_ID}, "body": {"expectedVersion": 1}}),
         ("ticket", {"path_params": {"id": "../people"}}),
         ("createRequest", {"body": {"categoryId": POC9, "title": "abc", "description": "d"}, "idempotency_key": "pas-un-uuid"}),
         ("createRequest", {"body": {"categoryId": POC9, "title": "abc", "description": "d", "beneficiaryId": COLLABORATOR_ID}, "idempotency_key": str(uuid.uuid4())}),

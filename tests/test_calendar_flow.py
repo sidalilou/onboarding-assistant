@@ -27,7 +27,9 @@ def example(clock=None):
         h.assistant.calendar_cards.clock = clock
     slot = h.store.ticket_by_reference("POC-10")["onboarding"]
     # Heure d'été à Paris, et offset d'entrée différent du fuseau d'affichage.
-    slot.update(handoverStartAt="2099-07-01T09:30:00+01:00", handoverEndAt="2099-07-01T10:15:00+01:00")
+    # Agenda personnel : seulement pour un rendez-vous accepté par le nouvel arrivant.
+    slot.update(handoverStartAt="2099-07-01T09:30:00+01:00", handoverEndAt="2099-07-01T10:15:00+01:00",
+                handoverStatus="accepted", handoverAnsweredBy="newcomer")
     return h, slot
 
 
@@ -128,7 +130,7 @@ def test_delegated_double_click_and_multiple_previews_add_once():
         assert value.utcoffset() is not None and value == datetime.fromisoformat(slot[f"handover{k.capitalize()}At"])
     assert any("déjà été ajouté" in r.text for r in replies)
     assert any("aucune validation auprès du support" in r.text for r in replies)
-    assert slot["handoverStatus"] == "proposed" and {r["method"] for r in h.store.request_log} == {"GET"}
+    assert slot["handoverStatus"] == "accepted" and {r["method"] for r in h.store.request_log} == {"GET"}
 
 
 @pytest.mark.parametrize("phrase", ["Bloque le créneau à 11h15", "Bloque le créneau à 10h30 ou 11h15",
@@ -143,7 +145,7 @@ def test_qualifier_or_wrong_hour_never_selects_other_time(phrase):
 
 @pytest.mark.parametrize("change", [
     {"handoverStartAt": "2099-07-01T08:30:01Z"},  # même minute visible
-    {"handoverEndAt": "2099-07-01T09:30:00Z"}, {"handoverStatus": "none"},
+    {"handoverEndAt": "2099-07-01T09:30:00Z"}, {"handoverStatus": "none"}, {"handoverStatus": "proposed"},
     {"handoverStartAt": "2099-07-01T08:30:00"}, {"handoverStartAt": "2000-01-01T09:30:00Z"},
     {"handoverEndAt": "2099-07-01T08:25:00Z"},
 ])

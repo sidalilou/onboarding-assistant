@@ -1,4 +1,4 @@
-"""Planification Work IQ de la remise du PC : créneaux, invitation unique, politique d'écriture refusée."""
+"""Réunion de remise du PC avec Work IQ : créneaux, proposition, invitation unique après accord, politique refusée."""
 from __future__ import annotations
 
 import json
@@ -8,12 +8,13 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from agent.technician import ACTION, PLAN, PLAN_PICK, PLAN_SEND
+from agent.technician import ACTION, DOSSIER, INVITE, PLAN, PLAN_PICK, PLAN_SEND
 from agent.calendar_flow import CalendarConsentRequired
 from agent.workiq_scheduling import personal_calendar_writer
 from agent.workiq_scheduling import (Availability, WorkIQConsentRequired, WorkIQPolicyDenied, WorkIQScheduler, WorkIQUnavailable,
                                      find_slots)
-from test_technician_pilot import ALAN, CAMILLE, CASE_PATH, StateService, instance
+from agent.timeline import PARIS
+from test_technician_pilot import ALAN, CAMILLE, CASE_PATH, StateService, answer_slot, instance, ticked
 from testkit import action_data, run
 
 ENDPOINT = 'https://acct.services.ai.azure.com/api/projects/proj/toolboxes/tb/mcp?api-version=v1'
@@ -181,29 +182,57 @@ class FakeScheduler:
         return {'id': 'evt-1', 'webLink': 'https://outlook.office.com/calendar/item/evt-1'}
 
 
-def test_technician_plans_handover_and_sends_a_single_invitation():
+async def pc_ready(a):
+    """Dossier déclaré (repli sans RH), compte automatique, matériel et logiciels préparés."""
+    screen = await a.desk.turn(ALAN, {'action': DOSSIER})
+    if '0/5' not in screen.text:
+        screen = await a.desk.turn(ALAN, action_data(screen.cards, ACTION))  # Déclaration (repli sans RH).
+    screen = await a.desk.turn(ALAN, action_data(screen.cards, ACTION))  # Automatisation du compte (J-7).
+    for _ in range(2):
+        screen = await a.desk.turn(ALAN, ticked(screen.cards))
+    return screen
+
+
+def test_handover_is_proposed_then_invited_only_after_the_newcomer_accepts():
     async def scenario():
         a = instance(StateService())
         await a.desk.turn(ALAN, action_data((await a.desk.turn(ALAN)).cards, ACTION))
         a.desk.scheduler, a.desk.on_change = FakeScheduler(), AsyncMock()
+        early = await a.desk.turn(ALAN, {'action': PLAN})
+        assert 'pas encore prêt' in early.text and not a.desk.scheduler.invite_calls
+        await pc_ready(a)
+        await a.desk.drain()
+        a.desk.on_change.reset_mock()
         offer = await a.desk.turn(ALAN, None, 'planifie la remise du PC de Camille')
         assert 'Work IQ' in json.dumps(offer.cards, ensure_ascii=False)
         preview = await a.desk.turn(ALAN, action_data(offer.cards, PLAN_PICK))
         body = json.dumps(preview.cards, ensure_ascii=False)
-        assert 'Pièce d’identité' in body and 'camille@test' in body and not a.desk.scheduler.invite_calls
+        assert 'Pièce d’identité' in body and 'camille@test' in body and 'Envoyer la proposition' in body
         send = action_data(preview.cards, PLAN_SEND)
-        done = await a.desk.turn(ALAN, send)
+        proposed = await a.desk.turn(ALAN, send)
         await a.desk.drain()
-        call = a.desk.scheduler.invite_calls[0]
-        assert 'Invitation envoyée' in done.text and call['attendee'] == ('Camille', 'camille@test')
-        assert 'POC-' in call['subject'] and 'MFA' in call['html'] and a.desk.on_change.await_count == 1
+        # Proposition seulement : aucun événement d'agenda, Camille est prévenue dans Teams (on_change).
+        assert 'Proposition envoyée' in proposed.text and not a.desk.scheduler.invite_calls
+        assert a.desk.on_change.await_count == 1
         async with httpx.AsyncClient(base_url='http://127.0.0.1:8080', transport=a.transport,
                                      headers={'X-User-Object-Id': ALAN.object_id}) as http:
             onboarding = (await http.get(CASE_PATH)).json()['onboarding']
-        assert onboarding['handoverStatus'] == 'proposed' and onboarding['handoverStartAt'].startswith(
-            call['start'].astimezone(UTC).strftime('%Y-%m-%dT%H:%M'))
+        assert onboarding['handoverStatus'] == 'proposed'
+        start = datetime.fromisoformat(onboarding['handoverStartAt'].replace('Z', '+00:00'))
+        invite = {'action': INVITE, 'start': start.astimezone(PARIS).isoformat()}
+        refused = await a.desk.turn(ALAN, invite)
+        assert 'aucune invitation' in refused.text and not a.desk.scheduler.invite_calls
         replay = await a.desk.turn(ALAN, send)
-        assert len(a.desk.scheduler.invite_calls) == 1 and 'Rien n’a été envoyé' in replay.text
+        assert 'Rien n’a été envoyé' in replay.text
+        await answer_slot(a)
+        screen = await a.desk.turn(ALAN, {'action': DOSSIER})
+        done = await a.desk.turn(ALAN, action_data(screen.cards, INVITE))
+        call, = a.desk.scheduler.invite_calls
+        assert 'Invitation envoyée' in done.text and call['attendee'] == ('Camille', 'camille@test')
+        assert 'POC-' in call['subject'] and 'MFA' in call['html'] and 'accepté' in call['html']
+        assert call['start'] == start
+        again = await a.desk.turn(ALAN, action_data(screen.cards, INVITE))
+        assert 'déjà été envoyée' in again.text and len(a.desk.scheduler.invite_calls) == 1
         assert 'refusé' in (await a.desk.turn(CAMILLE, {'action': PLAN})).text
     run(scenario())
 
@@ -211,11 +240,14 @@ def test_technician_plans_handover_and_sends_a_single_invitation():
 def test_policy_denial_falls_back_to_prefilled_outlook_invitation():
     async def scenario():
         a = instance(StateService())
-        await a.desk.turn(ALAN, action_data((await a.desk.turn(ALAN)).cards, ACTION))
         a.desk.scheduler = FakeScheduler(denied=True)
+        await pc_ready(a)
         offer = await a.desk.turn(ALAN, {'action': PLAN})
         preview = await a.desk.turn(ALAN, action_data(offer.cards, PLAN_PICK))
-        done = await a.desk.turn(ALAN, action_data(preview.cards, PLAN_SEND))
+        await a.desk.turn(ALAN, action_data(preview.cards, PLAN_SEND))
+        await answer_slot(a)
+        screen = await a.desk.turn(ALAN, {'action': DOSSIER})
+        done = await a.desk.turn(ALAN, action_data(screen.cards, INVITE))
         links = [x['url'] for c in done.cards for x in c['actions'] if x['type'] == 'Action.OpenUrl']
         assert 'politique Work IQ' in json.dumps(done.cards, ensure_ascii=False)
         assert links and links[0].startswith('https://outlook.office.com/calendar/deeplink/compose?')

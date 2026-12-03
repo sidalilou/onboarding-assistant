@@ -50,7 +50,8 @@
   li.late .dot, li.signalled .dot { background: var(--warn); }
   .step { font-size: 11.5px; margin-top: 4px; } .when { font-size: 11px; color: var(--muted); }
   li.late .step, li.signalled .step { color: var(--warn); font-weight: 600; }
-  .note { font-size: 11px; color: var(--warn); }
+  .note { font-size: 11px; color: var(--warn); } .note.info { color: var(--muted); }
+  .owner { font-size: 10.5px; color: var(--muted); font-style: italic; }
   .updates { margin: 8px 0 0; padding-left: 16px; font-size: 12px; color: var(--muted); }
   .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
   button { font: inherit; font-size: 13px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg2); color: var(--fg);
@@ -153,7 +154,8 @@
         el("span", { class: "dot", "aria-hidden": "true" }, ICON[m.state] || ""),
         el("div", { class: "step" }, m.label),
         el("div", { class: "when" }, m.when),
-        m.note ? el("div", { class: "note" }, m.note) : null)));
+        m.owner ? el("div", { class: "owner" }, m.owner) : null,
+        m.note ? el("div", { class: "note" + (m.state === "late" || m.state === "signalled" ? "" : " info") }, m.note) : null)));
   }
   const cancel = () => el("button", { type: "button", onclick: () => { state.open = null; state.draft = null; render(); } }, "Annuler");
 
@@ -250,6 +252,7 @@
       el("div", { class: "sub" }, `Arrivée le ${a.arrivalLabel}` + (a.location ? ` · ${a.location}` : "")),
       el("div", { class: "status " + (a.late ? "late" : "ok") }, a.summary),
       timeline(a),
+      a.handover ? el("div", { class: "sub" }, `Réunion de remise : ${a.handover}`) : null,
       a.updates && a.updates.length ? el("ul", { class: "updates" }, a.updates.slice(-2).map((u) => el("li", {}, `${u.at || ""} · ${u.body}`))) : null);
     const actions = el("div", { class: "actions" });
     if (can.follow && !complete) actions.append(el("button", { onclick: () => { state.open = "follow:" + a.id; render(); } }, "📣 Relancer le support"));
@@ -284,6 +287,8 @@
         el("div", { class: "sub" }, [r.category, d.profile === "support" ? r.requester : null, r.updated].filter(Boolean).join(" · "))))));
       else root.append(el("p", { class: "empty" }, "Aucune demande ouverte."));
     }
+    if (d.profile === "collaborator" && arrivals.length && !arrivals.every((a) => a.handedOver))
+      root.append(el("p", { class: "sub" }, "Votre poste vous sera remis le jour de votre arrivée : les RH vous proposent le créneau dans Teams, à accepter depuis la conversation. Les demandes au support seront disponibles après la remise."));
     if (d.can && d.can.request) {
       if (state.open === "request") root.append(requestForm());
       else root.append(el("div", { class: "actions" }, el("button", { class: "primary", onclick: () => { state.open = "request"; render(); } }, "➕ Nouvelle demande au support")));

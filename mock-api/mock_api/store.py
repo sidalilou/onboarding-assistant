@@ -62,18 +62,24 @@ def parse_user_aliases(spec: str | None) -> dict[str, str]:
     return aliases
 
 
+# Ordre du parcours : la charte se signe le jour de la remise, sur le poste remis (pas avant).
 TASK_TEMPLATE: list[tuple[str, str]] = [
     ("account", "Création du compte"),
     ("hardware", "Préparation du matériel"),
     ("software", "Installation des logiciels"),
-    ("charter", "Signature de la charte informatique"),
     ("pc_handover", "Remise du PC"),
+    ("charter", "Signature de la charte informatique"),
 ]
 
 TASK_DONE = "done"
 TASK_TODO = "todo"
 HANDOVER_NONE = "none"
 HANDOVER_PROPOSED = "proposed"
+# Réponse au créneau proposé : par le nouvel arrivant, ou par les RH pour lui (accord obtenu par téléphone).
+HANDOVER_ACCEPTED = "accepted"
+HANDOVER_DECLINED = "declined"
+HANDOVER_ACCEPTED_MARK = "Créneau de remise accepté"
+HANDOVER_DECLINED_MARK = "Autre créneau demandé"
 MAX_HANDOVER = timedelta(hours=4)
 
 
@@ -173,6 +179,7 @@ class Store:
             "handoverStartAt": "2026-12-01T09:30:00Z",
             "handoverEndAt": "2026-12-01T10:00:00Z",
             "handoverStatus": HANDOVER_PROPOSED,
+            "handoverAnsweredBy": None,
         }
         poc10["tasks"] = store._make_tasks("POC-10", done_keys={"account", "hardware"}, at=t0)
         poc10["comments"] = [
@@ -502,13 +509,15 @@ class Store:
             self._touch(record)
 
     def propose_handover(self, user: User, ticket_id: str, expected_version: int, start: datetime, end: datetime) -> None:
-        self.require_support(user, True)
+        # Les RH pilotent la réunion de remise ; le support garde ce droit (repli sans profil RH).
+        if not user.can_declare_arrival:
+            raise ApiError(403, "forbidden", "Rôle support ou RH requis.")
         if end <= start:
             raise ApiError(400, "invalid_slot", "La fin doit suivre le début.")
         if end - start > MAX_HANDOVER:
             raise ApiError(400, "invalid_slot", "Le créneau ne peut dépasser 4 heures.")
         with self._lock:
-            record = self._get_visible(user, ticket_id, True)
+            record = self._get_visible(user, ticket_id, user.can_support)
             onboarding = record["onboarding"]
             if onboarding is None:
                 raise ApiError(404, "not_found", "Aucun dossier d'arrivée.")
@@ -517,8 +526,40 @@ class Store:
             onboarding["handoverStartAt"] = iso(start)
             onboarding["handoverEndAt"] = iso(end)
             onboarding["handoverStatus"] = HANDOVER_PROPOSED
+            onboarding["handoverAnsweredBy"] = None
             onboarding["version"] += 1
             record["events"].append(self._event("handover_proposed", "public", user.name, utcnow()))
+            self._touch(record)
+
+    def respond_handover(self, user: User, ticket_id: str, expected_version: int, accept: bool, note: str | None,
+                         on_behalf: bool) -> None:
+        """Réponse au créneau proposé : le nouvel arrivant, ou les RH pour lui (`on_behalf`, accord oral)."""
+        with self._lock:
+            record = self._get_visible(user, ticket_id, False)
+            ticket, onboarding = record["ticket"], record["onboarding"]
+            if onboarding is None:
+                raise ApiError(404, "not_found", "Aucun dossier d'arrivée.")
+            if on_behalf:
+                if not user.is_hr:
+                    raise ApiError(403, "forbidden", "Seules les RH répondent pour le nouvel arrivant.")
+            elif user.id != ticket["beneficiaryId"]:
+                raise ApiError(403, "forbidden", "Seul le nouvel arrivant répond au créneau proposé.")
+            if onboarding.get("handoverStatus") != HANDOVER_PROPOSED:
+                raise ApiError(409, "no_proposal", "Aucun créneau en attente de réponse.")
+            if onboarding["version"] != expected_version:
+                raise ApiError(409, "stale_version", "Version obsolète.")
+            now = utcnow()
+            onboarding["handoverStatus"] = HANDOVER_ACCEPTED if accept else HANDOVER_DECLINED
+            onboarding["handoverAnsweredBy"] = "hr" if on_behalf else "newcomer"
+            onboarding["version"] += 1
+            who = "par les RH pour le nouvel arrivant (accord obtenu par téléphone)" if on_behalf else \
+                "par le nouvel arrivant"
+            body = f"{HANDOVER_ACCEPTED_MARK if accept else HANDOVER_DECLINED_MARK} {who}"
+            if note:
+                body += f" : {note}"
+            record["comments"].append(self._comment(user.name, "public", body, now))
+            record["events"].append(self._event("handover_accepted" if accept else "handover_declined", "public",
+                                                user.name, now))
             self._touch(record)
 
     def create_onboarding(self, user: User, key: str, payload: dict[str, Any], *, reserved_reference: str | None = None) -> tuple[dict[str, Any], bool]:
@@ -559,6 +600,7 @@ class Store:
                 "handoverStartAt": None,
                 "handoverEndAt": None,
                 "handoverStatus": HANDOVER_NONE,
+                "handoverAnsweredBy": None,
             }
             record["tasks"] = self._make_tasks(reference, set(), now)
             self._recount(record)

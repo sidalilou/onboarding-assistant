@@ -299,9 +299,12 @@ def test_itsm_e2e_probe_runs_the_three_profiles_through_the_gateway():
         async with server.session_manager.run():
             result = await itsm_e2e(holder, URL)
         assert result['ok'], result['steps']
-        assert {s['step'] for s in result['steps']} >= {'hr_declares_arrival', 'support_ticks_step',
-                                                         'newcomer_sees_progress', 'request_idempotent',
-                                                         'newcomer_internal_note_denied', 'demo_reset'}
+        # Parcours métier par la passerelle : chaque profil ne fait que ce qui lui revient.
+        assert {s['step'] for s in result['steps']} >= {
+            'hr_declares_arrival', 'hr_cannot_tick_technical_step', 'account_done', 'hardware_done', 'software_done',
+            'newcomer_sees_progress', 'newcomer_cannot_propose_slot', 'hr_proposes_handover',
+            'slot_proposed_not_confirmed', 'newcomer_accepts_slot', 'slot_accepted_by_newcomer',
+            'request_idempotent', 'newcomer_internal_note_denied', 'demo_reset'}
     run(scenario())
 
 

@@ -11,19 +11,19 @@ import httpx
 import pytest
 
 from agent.app import build_assistant
-from agent.assistant import PROACTIVE_INDEX
+from agent.assistant import PROACTIVE_INDEX, CollectingSink
 from agent.config import Settings
 from agent.hosting.m365_app import register_handlers
 from agent.hosting import server
 from agent.identity import UserIdentity
 from agent.pilot_profiles import PilotProfiles
 from agent.storage import MemoryConversationStore
-from agent.technician import ACTION, CASE_PATH, DOSSIER, REFERENCE, TechnicianDesk
+from agent.technician import ACTION, CASE_PATH, DOSSIER, PLAN, PLAN_PICK, PLAN_SEND, REFERENCE, TechnicianDesk
 from mock_api.app import create_app
 from mock_api.pilot_case import CaseConflict, FoundryCaseBackend, PilotCase
 from mock_api.pilot_case import TICKET_ID as PILOT_TICKET_ID
 from mock_api.store import Store, parse_user_aliases
-from testkit import action_data, run
+from testkit import CONFIRMED_WORD, action_data, run
 
 TENANT = 'aaaaaaaa-0000-4000-8000-000000000001'
 ALAN, CAMILLE, LEGACY = [UserIdentity(f'bbbbbbbb-0000-4000-8000-00000000000{i}', tenant_id=TENANT) for i in (1, 2, 3)]
@@ -96,8 +96,9 @@ def test_two_instances_and_restart_share_only_the_declared_case():
         replies = await asyncio.gather(a.desk.turn(ALAN, complete), b.desk.turn(ALAN, complete))
         assert sum('1/5' in r.text for r in replies) == 1
         assert sum('version' in r.text for r in replies) == 1
-        assert shared.etag == 2 and 'Création du compte » validée' in ''.join(r.text for r in replies)
-        assert 'validée.' not in (await a.desk.turn(ALAN, complete)).text
+        # Compte coché par l'automatisation (simulée) puis tracé dans le dossier : deux écritures.
+        assert shared.etag == 3 and 'automatisation de l’annuaire' in ''.join(r.text for r in replies)
+        assert 'Compte créé' not in (await a.desk.turn(ALAN, complete)).text
         c = instance(shared)  # Pas de tickets, compteurs, cartes ni sessions HTTP hérités.
         current = (await c.assistant.tools_for(CAMILLE).get_my_onboarding_progress())['progress']
         assert (current['reference'], current['done'], current['total']) == (REFERENCE, 1, 5)
@@ -140,21 +141,50 @@ def test_notification_for_a_deleted_request_explains_instead_of_failing():
     run(scenario())
 
 
+async def answer_slot(side, accept=True):
+    """Camille répond au créneau proposé (API du ticketing, comme son clic dans Teams)."""
+    async with httpx.AsyncClient(base_url=URL, transport=side.transport,
+                                 headers={'X-User-Object-Id': CAMILLE.object_id}) as http:
+        me = (await http.get('/api/me')).json()
+        http.headers['X-CSRF-TOKEN'] = me['csrfToken']
+        version = (await http.get(CASE_PATH)).json()['onboarding']['version']
+        (await http.post(CASE_PATH + '/handover/response',
+                         json={'expectedVersion': version, 'accept': accept})).raise_for_status()
+
+
 def test_each_step_requires_all_its_checks_before_any_write():
     async def scenario():
         service = StateService()
         a = instance(service)
         screen = await a.desk.turn(ALAN, action_data((await a.desk.turn(ALAN, {'action': DOSSIER})).cards, ACTION))
+        # Compte : automatisation de l'annuaire à J-7, aucun contrôle manuel ni bouton « Valider ».
+        assert toggles(screen.cards) == [] and 'automatisation' in screen.text
+        assert 'Valider' not in json.dumps(screen.cards, ensure_ascii=False)
+        screen = await a.desk.turn(ALAN, action_data(screen.cards, ACTION))
+        assert '1/5' in screen.text
         etag, ids = service.etag, toggles(screen.cards)
-        assert ids == ['chk_account_1', 'chk_account_2', 'chk_account_3', 'chk_account_4']
-        refused = await a.desk.turn(ALAN, ticked(screen.cards, skip={'chk_account_3'}))
+        assert ids == ['chk_hardware_1', 'chk_hardware_2', 'chk_hardware_3', 'chk_hardware_4']
+        refused = await a.desk.turn(ALAN, ticked(screen.cards, skip={'chk_hardware_3'}))
         text = json.dumps(refused.cards, ensure_ascii=False)
-        assert 'Contrôles manquants' in text and 'Licence messagerie' in text and service.etag == etag
+        assert 'Contrôles manquants' in text and 'Accessoires' in text and service.etag == etag
         assert action_data(refused.cards, ACTION) == action_data(screen.cards, ACTION)
-        for extra in [{'chk_hardware_1': 'true'}, {'chk_account_1': 'oui'}, {'role': 'support'}]:
+        for extra in [{'chk_software_1': 'true'}, {'chk_hardware_1': 'oui'}, {'role': 'support'}]:
             assert not (await a.desk.turn(ALAN, {**ticked(screen.cards), **extra})).cards
         assert service.etag == etag
-        for done, key in enumerate(['account', 'hardware', 'software', 'charter', 'pc_handover'], 1):
+        for done, key in enumerate(['hardware', 'software'], 2):
+            assert toggles(screen.cards)[0] == f'chk_{key}_1'
+            screen = await a.desk.turn(ALAN, ticked(screen.cards))
+            assert f'{done}/5' in screen.text
+        # Remise du PC : rien à valider tant que le créneau n'est pas accepté par Camille.
+        assert toggles(screen.cards) == [] and 'Remise du PC' in screen.text
+        offer = await a.desk.turn(ALAN, action_data(screen.cards, PLAN))  # Repli : pas de profil RH.
+        pick = await a.desk.turn(ALAN, action_data(offer.cards, PLAN_PICK))
+        await a.desk.turn(ALAN, action_data(pick.cards, PLAN_SEND))
+        screen = await a.desk.turn(ALAN, {'action': DOSSIER})
+        assert toggles(screen.cards) == [] and 'en attente de la réponse' in screen.text
+        await answer_slot(a)
+        screen = await a.desk.turn(ALAN, {'action': DOSSIER})
+        for done, key in enumerate(['pc_handover', 'charter'], 4):
             assert toggles(screen.cards)[0] == f'chk_{key}_1'
             screen = await a.desk.turn(ALAN, ticked(screen.cards))
             assert f'{done}/5' in screen.text
@@ -177,15 +207,53 @@ def test_validated_step_notifies_newcomer_at_once_and_sweep_stays_idempotent():
         await a.desk.drain()
         # Pas encore de compte, donc ni Teams ni PC : le nouvel arrivant n'est pas encore sollicité.
         assert sent == []
-        refused = await a.desk.turn(ALAN, ticked(screen.cards, skip={'chk_account_1'}))
-        await asyncio.gather(*a.desk._pending)
-        assert sent == []
-        screen = await a.desk.turn(ALAN, ticked(refused.cards))
+        screen = await a.desk.turn(ALAN, action_data(screen.cards, ACTION))  # Automatisation J-7 (simulée).
         await asyncio.gather(*a.desk._pending)
         assert len(sent) == 1 and sent[0][0] == 'conversation-arrivant' and '1/5' in sent[0][1]
-        await a.desk.turn(ALAN, ticked(screen.cards))
+        refused = await a.desk.turn(ALAN, ticked(screen.cards, skip={'chk_hardware_1'}))
+        await asyncio.gather(*a.desk._pending)
+        assert len(sent) == 1
+        await a.desk.turn(ALAN, ticked(refused.cards))
         await asyncio.gather(*a.desk._pending)
         assert len(sent) == 2 and '2/5' in sent[1][1]
+        assert (await a.assistant.run_sweep(notifier))['notified'] == 0 and len(sent) == 2
+    run(scenario())
+
+
+def test_without_workstation_the_newcomer_only_gets_the_welcome_and_the_handover_slot():
+    async def scenario():
+        a = instance(StateService())
+        a.assistant.workstation_gate = True
+        storage, sent = a.assistant.conversations, []
+        await storage.set(PROACTIVE_INDEX, {'oids': {CAMILLE.object_id: {'tenant': TENANT}}})
+        await storage.set('conversation:' + CAMILLE.object_id, {'id': 'conversation-arrivant'})
+
+        async def notifier(reference, reply):
+            sent.append(reply)
+
+        a.desk.on_change = lambda: a.assistant.notify_user(PROFILES.newcomer, notifier)
+        screen = await a.desk.turn(ALAN, action_data((await a.desk.turn(ALAN, {'action': DOSSIER})).cards, ACTION))
+        screen = await a.desk.turn(ALAN, action_data(screen.cards, ACTION))
+        await a.desk.drain()
+        welcome, = sent
+        cards = json.dumps(welcome.cards, ensure_ascii=False)
+        assert 'Bienvenue' in welcome.text and 'mobile ou web' in welcome.text
+        assert 'start_request' not in cards and 'list_tickets' not in cards and 'demandes au support' in cards
+        for _ in range(2):  # Matériel puis logiciels : étapes du technicien, rien pour l'arrivant sans poste.
+            screen = await a.desk.turn(ALAN, ticked(screen.cards))
+            await a.desk.drain()
+        assert len(sent) == 1 and '3/5' in screen.text
+        offer = await a.desk.turn(ALAN, action_data(screen.cards, PLAN))
+        pick = await a.desk.turn(ALAN, action_data(offer.cards, PLAN_PICK))
+        await a.desk.turn(ALAN, action_data(pick.cards, PLAN_SEND))
+        await a.desk.drain()
+        proposal = sent[-1]
+        text = proposal.text + json.dumps(proposal.cards, ensure_ascii=False)
+        assert len(sent) == 2 and 'accept_handover_slot' in text and 'request_other_slot' in text
+        assert 'proposé' in text and not CONFIRMED_WORD.search(text) and 'preview_calendar_slot' not in text
+        briefing = await a.assistant.on_card_action(CAMILLE, {'action': 'show_briefing'}, CollectingSink())
+        guide = next(e for e in briefing.cards[0]['body'] if e.get('id') == 'guide')
+        assert len(guide['items']) == 1  # Avant la remise : accueil sur site seulement (pas la première connexion).
         assert (await a.assistant.run_sweep(notifier))['notified'] == 0 and len(sent) == 2
     run(scenario())
 
@@ -552,7 +620,7 @@ def test_technician_declares_any_arrival_in_natural_language():
         actions = [x.get('data', {}).get('action') for c in screen.cards for x in c.get('actions', [])]
         assert reference in screen.text and 'pilot_technician_plan' not in actions  # Work IQ : Camille seulement.
         done = await b.desk.turn(ALAN, ticked(screen.cards))
-        assert 'validée' in done.text and '1/5' in done.text
+        assert 'automatisation' in done.text and '1/5' in done.text
         assert '1/5' in (await a.desk.turn(ALAN, None, 'dossier')).text
         # Le modèle peut compléter un champ non reconnu ; la valeur est revalidée avant l'aperçu.
         a.desk.extractor = AsyncMock(return_value={'arrivalDate': '2027-02-01', 'name': 'ignoré'})

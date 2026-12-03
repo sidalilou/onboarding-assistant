@@ -13,14 +13,23 @@
     },
     {
       "type": "Container",
+      "$when": "${slotProposed}",
       "style": "warning",
       "items": [
         {
           "type": "TextBlock",
-          "text": "Créneau **proposé** — non réservé dans votre agenda par le support",
+          "text": "Créneau **proposé** par les RH — non réservé dans votre agenda, en attente de votre réponse",
           "weight": "Bolder",
           "wrap": true
         }
+      ]
+    },
+    {
+      "type": "Container",
+      "$when": "${!slotProposed}",
+      "style": "good",
+      "items": [
+        { "type": "TextBlock", "text": "${slotStatusLabel}", "weight": "Bolder", "wrap": true }
       ]
     },
     {
@@ -29,23 +38,30 @@
         { "title": "Date", "value": "${slotDateLabel}" },
         { "title": "Horaire", "value": "${slotStartLabel} – ${slotEndLabel}" },
         { "title": "Lieu", "value": "${locationLabel}" },
+        { "title": "Participants", "value": "Vous · RH · technicien" },
         { "title": "Dossier", "value": "${ticketReference}" }
       ]
     },
     {
       "type": "TextBlock",
-      "text": "Le support propose cet horaire. Vous pouvez le noter dans votre agenda personnel sans valider le rendez-vous auprès du support, ou demander un autre horaire.",
+      "$when": "${slotProposed}",
+      "text": "Les RH organisent ce rendez-vous ; le technicien vous remettra votre PC. Répondez ici, depuis Teams mobile ou web : rien n'est réservé tant que vous n'avez pas accepté.",
+      "wrap": true,
+      "isSubtle": true,
+      "size": "Small"
+    },
+    {
+      "type": "TextBlock",
+      "$when": "${!slotProposed}",
+      "text": "Les RH vous envoient l'invitation Outlook. À apporter : une pièce d'identité et votre smartphone (enrôlement MFA sur place). La charte informatique se signe sur place, sur votre poste.",
       "wrap": true,
       "isSubtle": true,
       "size": "Small"
     }
   ],
   "actions": [
-    { "type": "Action.Submit", "$when": "${calendarCardId}", "title": "Bloquer dans mon agenda", "data": { "action": "preview_calendar_slot", "draftId": "${calendarCardId}" } },
-    {
-      "type": "Action.Submit",
-      "title": "Ce créneau ne me convient pas",
-      "data": { "action": "request_other_slot", "ticketReference": "${ticketReference}" }
-    }
+    { "type": "Action.Submit", "$when": "${slotProposed}", "title": "Ce créneau me convient", "style": "positive", "data": { "action": "accept_handover_slot", "slotStart": "${slotStart}", "ticketReference": "${ticketReference}" } },
+    { "type": "Action.Submit", "$when": "${slotProposed}", "title": "Proposer un autre créneau", "data": { "action": "request_other_slot", "ticketReference": "${ticketReference}" } },
+    { "type": "Action.Submit", "$when": "${calendarCardId}", "title": "Bloquer dans mon agenda", "data": { "action": "preview_calendar_slot", "draftId": "${calendarCardId}" } }
   ]
 }

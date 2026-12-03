@@ -22,10 +22,12 @@ from .itsm import OPERATIONS
 
 log = logging.getLogger(__name__)
 PREFIX = 'itsm_'
-COLLABORATOR = frozenset({'session', 'categories', 'list_tickets', 'ticket', 'create_request', 'comment'})
+COLLABORATOR = frozenset({'session', 'categories', 'list_tickets', 'ticket', 'create_request', 'comment',
+                          'respond_handover'})
 ROLE_OPS = {
     'collaborator': COLLABORATOR,
-    'hr': COLLABORATOR | {'people', 'create_onboarding'},
+    # Les RH déclarent l'arrivée et pilotent la réunion de remise ; aucune étape technique.
+    'hr': COLLABORATOR | {'people', 'create_onboarding', 'propose_handover'},
     'support': frozenset(OPERATIONS) | {'demo_reset'},
 }
 ARRIVAL_FIELDS = ('name', 'arrivalDate', 'department', 'location', 'arrivingUserId', 'managerId')
@@ -155,9 +157,21 @@ def register_gateway_tools(mcp: FastMCP, itsm: Any) -> None:
     @mcp.tool(annotations=write)
     async def itsm_propose_handover(ctx: Context, ticket_id: str, expected_version: int, start_at: str,
                                     end_at: str) -> dict[str, Any]:
-        """Support : propose un créneau de remise du PC (jamais une réservation d'agenda)."""
+        """RH (support en repli) : propose un créneau de remise du PC (jamais une réservation d'agenda)."""
         return await run(ctx, 'propose_handover', path={'ticket_id': ticket_id},
                          body={'expectedVersion': expected_version, 'startAt': start_at, 'endAt': end_at})
+
+    @mcp.tool(annotations=write)
+    async def itsm_respond_handover(ctx: Context, ticket_id: str, expected_version: int, accept: bool,
+                                    note: str | None = None, on_behalf: bool = False) -> dict[str, Any]:
+        """Nouvel arrivant : accepte le créneau proposé ou en demande un autre ; RH : répond pour lui
+        (`on_behalf=true`, accord obtenu par téléphone). Le ticketing vérifie le bénéficiaire et le rôle."""
+        if note is not None and len(note) > 300:
+            raise ToolError('Précision limitée à 300 caractères.')
+        body: dict[str, Any] = {'expectedVersion': expected_version, 'accept': accept, 'onBehalf': on_behalf}
+        if note:
+            body['note'] = note
+        return await run(ctx, 'respond_handover', path={'ticket_id': ticket_id}, body=body)
 
     @mcp.tool(annotations=read)
     async def itsm_ready(ctx: Context) -> dict[str, Any]:

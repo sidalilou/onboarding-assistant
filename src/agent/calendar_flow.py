@@ -81,6 +81,8 @@ class CalendarSlot:
     def from_progress(cls, progress: dict[str, Any], slot: dict[str, Any] | None) -> CalendarSlot | None:
         if not slot or not progress.get("ticketId") or not progress.get("reference"):
             return None
+        if slot.get("slotState") != "accepted":
+            return None  # Agenda personnel : rendez-vous accepté seulement, jamais une simple proposition.
         try:
             start, end = (datetime.fromisoformat(slot[key]) for key in ("slotStart", "slotEnd"))
             if start.utcoffset() is None or end.utcoffset() is None:

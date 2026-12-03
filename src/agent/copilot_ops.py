@@ -22,8 +22,8 @@ from mock_api.store import OTHER_COLLABORATOR_ID
 
 from .arrival_parser import long_date
 from .labels import datetime_label, ticket_status_label
-from .timeline import (DELAY_MARK, DELAY_REASONS, FOLLOW_UP_MARK, LABELS, PARIS, countdown, days_left, milestones,
-                       risks, summary, who)
+from .timeline import (DELAY_MARK, DELAY_REASONS, FOLLOW_UP_MARK, LABELS, PARIS, countdown, days_left, handover_note,
+                       milestones, risks, summary, who)
 
 logger = logging.getLogger(__name__)
 OPS = ('dashboard', 'create_request', 'follow', 'delay')
@@ -86,8 +86,11 @@ class CopilotOps:
             'done': ticket.get('done', 0), 'total': ticket.get('total', 0), 'summary': summary(rows),
             'late': bool(risks(rows)), 'currentStep': LABELS.get(current['key']) if current else None,
             'location': (detail.get('onboarding') or {}).get('location'),
-            'milestones': [{'key': r.key, 'label': r.label, 'state': r.state, 'when': r.when, 'note': r.note}
-                           for r in rows],
+            'milestones': [{'key': r.key, 'label': r.label, 'state': r.state, 'when': r.when, 'note': r.note,
+                            'owner': r.owner} for r in rows],
+            # Réunion de remise : proposée par les RH, confirmée seulement par l'accord du nouvel arrivant.
+            'handover': handover_note(detail),
+            'handedOver': any(t['key'] == 'pc_handover' and t['status'] == 'done' for t in detail.get('tasks') or []),
             'updates': [{'body': c['body'], 'at': datetime_label(c.get('createdAt'), 'Europe/Paris')}
                         for c in (detail.get('comments') or [])[-4:] if c.get('visibility') == 'public'],
         }
@@ -114,7 +117,9 @@ class CopilotOps:
         data: dict[str, Any] = {
             'profile': profile, 'space': PROFILES[profile], 'user': me.get('name'), 'today': today.isoformat(),
             'arrivals': arrivals, 'requests': requests,
-            'can': {'follow': profile == 'hr', 'delay': profile == 'support', 'request': profile == 'collaborator'},
+            # Nouvel arrivant : les demandes au support sont mises en avant après la remise du PC (pas de poste avant).
+            'can': {'follow': profile == 'hr', 'delay': profile == 'support',
+                    'request': profile == 'collaborator' and all(a['handedOver'] for a in arrivals)},
         }
         if profile == 'support':
             data['delayReasons'] = [{'code': c, 'label': label} for c, label in DELAY_REASONS]

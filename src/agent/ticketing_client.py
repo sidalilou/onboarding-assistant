@@ -1,8 +1,8 @@
-"""Client HTTP typé de l'API de ticketing, limité aux 6 opérations collaborateur.
+"""Client HTTP typé de l'API de ticketing, limité aux 7 opérations collaborateur.
 
 Liste blanche stricte (`specs/agent-tools.openapi.json`) :
-session, categories, tickets, createRequest, ticket, comment.
-Toute autre route, le paramètre `support` et le champ `internal` sont refusés
+session, categories, tickets, createRequest, ticket, comment, respondHandover.
+Toute autre route, le paramètre `support` et les champs `internal` et `onBehalf` sont refusés
 **avant** tout appel réseau. L'identité est ajoutée par un `IdentityPropagator`
 à partir de l'activité Teams, jamais à partir d'une saisie utilisateur.
 """
@@ -46,10 +46,17 @@ ALLOWED_OPERATIONS: dict[str, Operation] = {
     ),
     "ticket": Operation("GET", "/api/tickets/{id}"),
     "comment": Operation("POST", "/api/tickets/{id}/comments", body=frozenset({"body"}), required_body=frozenset({"body"})),
+    # Le nouvel arrivant accepte le créneau de remise proposé, ou en demande un autre (jamais pour un tiers).
+    "respondHandover": Operation(
+        "POST",
+        "/api/tickets/{id}/handover/response",
+        body=frozenset({"expectedVersion", "accept", "note"}),
+        required_body=frozenset({"expectedVersion", "accept"}),
+    ),
 }
 
 FORBIDDEN_QUERY = frozenset({"support"})
-FORBIDDEN_BODY = frozenset({"internal"})
+FORBIDDEN_BODY = frozenset({"internal", "onBehalf"})
 
 
 class OperationNotAllowed(PermissionError):
@@ -200,6 +207,13 @@ class TicketingClient:
 
     async def comment(self, identity: UserIdentity, ticket_id: str, body: str) -> None:
         await self.call(identity, "comment", path_params={"id": ticket_id}, body={"body": body})
+
+    async def respond_handover(self, identity: UserIdentity, ticket_id: str, *, expected_version: int, accept: bool,
+                               note: str | None = None) -> None:
+        body: dict[str, Any] = {"expectedVersion": expected_version, "accept": accept}
+        if note:
+            body["note"] = note
+        await self.call(identity, "respondHandover", path_params={"id": ticket_id}, body=body)
 
 
 def sanitize_detail(detail: dict[str, Any]) -> dict[str, Any]:

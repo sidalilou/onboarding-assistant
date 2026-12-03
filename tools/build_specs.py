@@ -24,11 +24,49 @@ COLLABORATOR_OPERATIONS = {
     "createRequest": ("post", "/api/tickets"),
     "ticket": ("get", "/api/tickets/{id}"),
     "comment": ("post", "/api/tickets/{id}/comments"),
+    "respondHandover": ("post", "/api/tickets/{id}/handover/response"),
 }
+RESPOND_PATH = "/api/tickets/{id}/handover/response"
 
 # Query parameters / body fields that would let a caller reach support-only views.
 SUPPORT_ONLY_PARAMETERS = {"support"}
-SUPPORT_ONLY_FIELDS = {"AddComment": {"internal"}}
+SUPPORT_ONLY_FIELDS = {"AddComment": {"internal"}, "RespondHandover": {"onBehalf"}}
+
+
+def extend(spec: dict) -> dict:
+    """Extension proposée du contrat (absente de l'original) : réponse au créneau de remise proposé."""
+    spec = copy.deepcopy(spec)
+    propose = spec["paths"]["/api/tickets/{id}/handover"]["post"]
+    propose["x-required-application-role"] = "hr, technician or administrator (proposed extension: hr)"
+    respond = copy.deepcopy(propose)
+    respond.update(
+        operationId="respondHandover",
+        summary="Answer the proposed PC handover slot",
+        description=(
+            "Proposed extension. expectedVersion is onboarding.version. The arriving person (beneficiary) "
+            "accepts the proposed slot or asks for another one; HR may answer on their behalf (onBehalf=true, "
+            "oral agreement) and the answer is traced as a public comment. Only a proposed slot can be answered. "
+            "Accepting is the only way the handover becomes accepted; no calendar reservation is made."
+        ),
+    )
+    respond["x-required-application-role"] = "beneficiary, or hr with onBehalf"
+    respond["requestBody"]["content"]["application/json"]["schema"] = {"$ref": "#/components/schemas/RespondHandover"}
+    spec["paths"][RESPOND_PATH] = {"post": respond}
+    spec["components"]["schemas"]["RespondHandover"] = {
+        "type": ["object", "null"],
+        "properties": {
+            "expectedVersion": copy.deepcopy(spec["components"]["schemas"]["ProposeHandover"]["properties"]["expectedVersion"]),
+            "accept": {"type": "boolean"},
+            "note": {"type": ["string", "null"], "maxLength": 300},
+            "onBehalf": {"type": "boolean", "default": False},
+        },
+        "required": ["expectedVersion", "accept"],
+    }
+    onboarding = spec["components"]["schemas"]["TicketDetail"]["properties"]["onboarding"]
+    props = onboarding["properties"]
+    props["handoverStatus"] = {"type": "string", "enum": ["none", "proposed", "accepted", "declined"]}
+    props["handoverAnsweredBy"] = {"type": ["string", "null"], "enum": ["newcomer", "hr", None]}
+    return spec
 
 
 def anonymize(spec: dict) -> dict:
@@ -81,7 +119,7 @@ def collaborator_only(spec: dict) -> dict:
 
 def main(source: str) -> None:
     spec = json.loads(Path(source).read_text(encoding="utf-8"))
-    anon = anonymize(spec)
+    anon = extend(anonymize(spec))
     SPECS.mkdir(exist_ok=True)
     (SPECS / "ticketing-api.anonymized.openapi.json").write_text(
         json.dumps(anon, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"

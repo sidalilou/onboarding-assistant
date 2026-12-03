@@ -64,7 +64,7 @@ async def reset_pilot(holder: dict[str, Any]) -> dict[str, Any]:
     # Les cartes déjà affichées (technicien, RH) ne doivent plus valider l'ancien dossier.
     for desk in (holder.get("technician"), holder.get("hr")):
         if desk is not None:
-            for slot in ("0", "1", "2", "3", "reset", "plan", "event", "active"):
+            for slot in ("0", "1", "2", "3", "reset", "plan", "event", "active", "invite"):
                 await conversations.delete(desk._card_key(slot))
     if holder.get("hr") is not None:
         await holder["hr"].forget_alerts()
@@ -254,7 +254,14 @@ def make_invocations_handler(holder: dict[str, Any], settings: Settings):  # noq
             else:
                 if demo is not None:
                     await demo.sync()
+                automation = None
+                if holder.get("technician") is not None:
+                    # J-7 : l'automatisation de l'annuaire crée le compte (simulée), avant le point au nouvel arrivant.
+                    automation = await holder["technician"].automation_sweep(holder.get("send"))
+                    await holder["technician"].drain()
                 result = await holder["assistant"].run_sweep(make_notifier(holder["host"]))
+                if automation is not None:
+                    result = {**result, "automation": automation}
                 if holder.get("hr") is not None:
                     # Échéances dépassées sur les arrivées déclarées par les RH : une alerte par étape.
                     result = {**result, "hr": await holder["hr"].sweep(holder["send"])}
@@ -332,6 +339,8 @@ def build_host(settings: Settings | None = None) -> Any:
         demo = DemoCase(settings.ticketing_api_base_url, store=conversations)
     assistant = build_assistant(settings, conversations=conversations, transport=transport)
     assistant.employee_profiles = profiles
+    # Pilote : sans poste avant la remise, le nouvel arrivant ne reçoit que l'accueil et le créneau de remise.
+    assistant.workstation_gate = bool(profiles)
     if technician is not None:
         # Notification quasi immédiate ; la routine reste le filet de sécurité idempotent.
         technician.on_change = lambda: assistant.notify_user(profiles.newcomer, make_notifier(host))
@@ -343,9 +352,19 @@ def build_host(settings: Settings | None = None) -> Any:
         assistant.on_ticket_created = lambda event: technician.alert(event, send)
         if hr is not None:
             hr.extractor = technician.extractor
-            # Support → RH : étape validée, retard, remise proposée. RH → support : arrivée déclarée, relance.
+            # Support / automatisation → RH : étape, compte créé, retard. RH → support : arrivée déclarée, relance,
+            # réunion de remise proposée ou confirmée. RH → nouvel arrivant : créneau proposé ou confirmé.
             technician.on_event = lambda event: hr.notify_event(event, send)
             hr.on_event = lambda event: technician.alert(event, send)
+            hr.on_change = technician.on_change
+
+        async def handover_answer(event: dict[str, Any]) -> None:
+            # Réponse du nouvel arrivant au créneau : RH et technicien prévenus dans Teams.
+            if hr is not None:
+                await hr.notify_event(event, send)
+            await technician.alert(event, send)
+
+        assistant.on_handover_answer = handover_answer
     make_scheduler, workiq_tokens = workiq_factory(conversations, bridge_key)
     if technician is not None and make_scheduler is not None:
         shared = tuple(p.strip() for p in os.getenv('WORKIQ_SUPPORT_CALENDARS', '').split(',') if p.strip())
@@ -421,7 +440,7 @@ async def itsm_e2e(holder: dict[str, Any], base_url: str, reset: bool = True) ->
     """
     import uuid
     from contextlib import AsyncExitStack
-    from datetime import date, timedelta
+    from datetime import date, datetime, time, timedelta, timezone
 
     import httpx
     from mock_api.store import OTHER_COLLABORATOR_ID
@@ -469,15 +488,39 @@ async def itsm_e2e(holder: dict[str, Any], base_url: str, reset: bool = True) ->
             detail = await tech.get(f'/api/tickets/{case_id}', params={'support': 'true'})
             check('support_reads_case', detail.status_code == 200, status=detail.status_code)
             record = detail.json()
-            task = next(t for t in sorted(record['tasks'], key=lambda t: t['position']) if t['status'] != 'done')
-            ticked = await tech.patch(f"/api/tickets/{case_id}/tasks/{task['id']}",
-                                      json={'expectedVersion': record['ticket']['version'], 'done': True})
-            check('support_ticks_step', ticked.status_code == 204, status=ticked.status_code)
+            tasks = {t['key']: t for t in record['tasks']}
+            if hr_oid:
+                refused = await hr.patch(f"/api/tickets/{case_id}/tasks/{tasks['hardware']['id']}",
+                                         json={'expectedVersion': 1, 'done': True})
+                check('hr_cannot_tick_technical_step', refused.status_code == 403, status=refused.status_code)
+            # Parcours métier : compte par l'automatisation (identité du support, comme la routine), puis le
+            # technicien prépare matériel et logiciels ; les RH proposent la réunion ; le nouvel arrivant accepte.
+            for key in ('account', 'hardware', 'software'):
+                ticked = await tech.patch(f"/api/tickets/{case_id}/tasks/{tasks[key]['id']}",
+                                          json={'expectedVersion': tasks[key]['version'], 'done': True})
+                check(f'{key}_done', ticked.status_code == 204, status=ticked.status_code)
             seen = await newcomer.get(f'/api/tickets/{case_id}')
             view = seen.json() if seen.status_code == 200 else {}
-            check('newcomer_sees_progress', seen.status_code == 200 and view['ticket'].get('done', 0) >= 1,
+            check('newcomer_sees_progress', seen.status_code == 200 and view['ticket'].get('done', 0) >= 3,
                   status=seen.status_code)
             check('newcomer_no_internal_notes', all(c.get('visibility') == 'public' for c in view.get('comments', [])))
+            if hr_oid:
+                version = view['onboarding']['version']
+                start = datetime.combine(date.today() + timedelta(days=14), time(10, 0), timezone.utc)
+                slot = {'expectedVersion': version, 'startAt': start.isoformat(),
+                        'endAt': (start + timedelta(minutes=30)).isoformat()}
+                forbidden = await newcomer.post(f'/api/tickets/{case_id}/handover', json=slot)
+                check('newcomer_cannot_propose_slot', forbidden.status_code == 403, status=forbidden.status_code)
+                proposed = await hr.post(f'/api/tickets/{case_id}/handover', json=slot)
+                check('hr_proposes_handover', proposed.status_code == 204, status=proposed.status_code)
+                current = (await newcomer.get(f'/api/tickets/{case_id}')).json()['onboarding']
+                check('slot_proposed_not_confirmed', current.get('handoverStatus') == 'proposed')
+                answer = await newcomer.post(f'/api/tickets/{case_id}/handover/response',
+                                             json={'expectedVersion': current['version'], 'accept': True})
+                check('newcomer_accepts_slot', answer.status_code == 204, status=answer.status_code)
+                final = (await hr.get(f'/api/tickets/{case_id}')).json()['onboarding']
+                check('slot_accepted_by_newcomer', (final.get('handoverStatus'), final.get('handoverAnsweredBy'))
+                      == ('accepted', 'newcomer'))
         categories = (await newcomer.get('/api/categories')).json()
         category = next(c for c in categories if c.get('kind') == 'request')
         key = str(uuid.uuid5(uuid.NAMESPACE_URL, f'itsm-e2e:{run_id}'))

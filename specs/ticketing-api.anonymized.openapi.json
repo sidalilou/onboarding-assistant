@@ -693,7 +693,7 @@
         "operationId": "proposeHandover",
         "summary": "Propose PC handover",
         "description": "expectedVersion is onboarding.version. Send offset/UTC timestamps; end must follow start and duration must not exceed four hours. This proposes a time; no calendar reservation is made.",
-        "x-required-application-role": "technician or administrator",
+        "x-required-application-role": "hr, technician or administrator (proposed extension: hr)",
         "responses": {
           "204": {
             "description": "Operation completed"
@@ -806,6 +806,72 @@
             "WindowsAuthentication": []
           }
         ]
+      }
+    },
+    "/api/tickets/{id}/handover/response": {
+      "post": {
+        "operationId": "respondHandover",
+        "summary": "Answer the proposed PC handover slot",
+        "description": "Proposed extension. expectedVersion is onboarding.version. The arriving person (beneficiary) accepts the proposed slot or asks for another one; HR may answer on their behalf (onBehalf=true, oral agreement) and the answer is traced as a public comment. Only a proposed slot can be answered. Accepting is the only way the handover becomes accepted; no calendar reservation is made.",
+        "x-required-application-role": "beneficiary, or hr with onBehalf",
+        "responses": {
+          "204": {
+            "description": "Operation completed"
+          },
+          "400": {
+            "description": "Invalid input, CSRF token, or unsupported workflow change"
+          },
+          "401": {
+            "description": "Windows sign-in required"
+          },
+          "403": {
+            "description": "Account not provisioned or role not permitted"
+          },
+          "404": {
+            "description": "Request not found or outside the user's scope"
+          },
+          "409": {
+            "description": "Stale version or idempotency key reused with another payload"
+          },
+          "413": {
+            "description": "Body too large; IIS can instead return native 404.13"
+          },
+          "429": {
+            "description": "Rate limit reached; inspect Retry-After"
+          },
+          "503": {
+            "description": "Service/database unavailable"
+          }
+        },
+        "security": [
+          {
+            "WindowsAuthentication": [],
+            "AntiforgeryHeader": [],
+            "AntiforgeryCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Record UUID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RespondHandover"
+              }
+            }
+          }
+        }
       }
     }
   },
@@ -1200,7 +1266,24 @@
                 "format": "date-time"
               },
               "handoverStatus": {
-                "type": "string"
+                "type": "string",
+                "enum": [
+                  "none",
+                  "proposed",
+                  "accepted",
+                  "declined"
+                ]
+              },
+              "handoverAnsweredBy": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "enum": [
+                  "newcomer",
+                  "hr",
+                  null
+                ]
               }
             },
             "required": [
@@ -1560,6 +1643,40 @@
           "expectedVersion",
           "startAt",
           "endAt"
+        ]
+      },
+      "RespondHandover": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "expectedVersion": {
+            "type": [
+              "string",
+              "integer"
+            ],
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "minimum": 1
+          },
+          "accept": {
+            "type": "boolean"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 300
+          },
+          "onBehalf": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "expectedVersion",
+          "accept"
         ]
       }
     },

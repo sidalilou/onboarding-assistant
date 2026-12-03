@@ -144,7 +144,7 @@ class OnboardingAssistant:
         self.cards = cards
         self.drafts = drafts or DraftStore()
         self.conversations = conversations or MemoryConversationStore()
-        self.employee_profiles = None  # Renseigné uniquement pour le pilote embarqué à deux profils.
+        self.employee_profiles = None  # Renseigné uniquement pour le pilote (profils RH, technicien, arrivant).
         self.tz = timezone_name
         self.calendar_cards = CalendarCards(self.conversations, self.drafts.ttl_seconds)
         # Sérialise la notification immédiate et le balayage pour ne jamais prévenir deux fois.
@@ -153,6 +153,11 @@ class OnboardingAssistant:
         self.support_gate = SupportGate(store=self.conversations)
         # Fourni par l'hôte du pilote : prévient le technicien d'une nouvelle demande (hors chemin de réponse).
         self.on_ticket_created: Callable[[dict[str, Any]], Awaitable[None]] | None = None
+        # Fourni par l'hôte du pilote : réponse du nouvel arrivant au créneau de remise (RH et technicien prévenus).
+        self.on_handover_answer: Callable[[dict[str, Any]], Awaitable[None]] | None = None
+        # Pilote : avant la remise du PC, le nouvel arrivant n'a pas de poste. Il ne reçoit que des messages courts
+        # (accueil, créneau de remise) et les fonctions qui exigent le poste ne sont mises en avant qu'après.
+        self.workstation_gate = False
         self._pending: set[asyncio.Task] = set()
         attach = getattr(orchestrator, "attach_store", None)
         if callable(attach):
@@ -171,11 +176,15 @@ class OnboardingAssistant:
             logger.warning("Carte %s introuvable", name)
             return None
 
+    def _with_workstation(self, progress: dict[str, Any] | None) -> bool:
+        """Les fonctions qui exigent le poste (demandes, guide détaillé) sont mises en avant après la remise."""
+        return not self.workstation_gate or bool((progress or {}).get("handedOver"))
+
     async def _cards_from(self, tools: OnboardingTools, text: str = "", action: str = "") -> list[dict[str, Any]]:
         a = tools.artifacts
         specs: list[tuple[str, dict[str, Any]]] = []
         if a.progress and action != "show_handover":
-            specs.append(("onboarding-progress", a.progress))
+            specs.append(("onboarding-progress", {**a.progress, "withWorkstation": self._with_workstation(a.progress)}))
         if a.slot and (action in SLOT_ACTIONS or SLOT_TOPICS.search(text or "")):
             specs.append(("handover-slot", await self._slot_card_data(tools.identity, a.progress or {}, a.slot)))
         if a.tickets:
@@ -273,6 +282,8 @@ class OnboardingAssistant:
             "start_request": self._start_request,
             "track_ticket": self._track_ticket,
             "request_other_slot": self._request_other_slot,
+            "accept_handover_slot": self._accept_slot,
+            "decline_handover_slot": self._decline_slot,
             "list_tickets": self._list_tickets,
             "show_handover": self._show_handover,
             "faq": self._faq,
@@ -311,6 +322,9 @@ class OnboardingAssistant:
             return Reply("Je ne peux pas relire votre créneau dans le dossier pour le moment.")
         slot = CalendarSlot.from_progress(result.get("progress", {}), result.get("handoverSlot"))
         if not slot:
+            if (result.get("handoverSlot") or {}).get("slotState") == "proposed":
+                return Reply("Ce créneau n’est encore qu’une proposition : répondez d’abord « Ce créneau me convient » "
+                             "sur la carte de remise. Rien n’a été ajouté.")
             return Reply("Aucun créneau de remise futur et exploitable n’est proposé dans votre dossier.")
         tx = slot.transaction_id(identity)
         if source is not None and not await self.calendar_cards.valid(source, PREVIEW, tx):
@@ -501,7 +515,10 @@ class OnboardingAssistant:
             return Reply(result["message"])
         progress, slot = result["progress"], result["handoverSlot"]
         itinerary = []
-        for section in ("Horaires et accueil sur site", "Première connexion", "Restauration"):
+        # Avant la remise (pilote), le guide se limite à l'accueil sur site : la première connexion exige le poste.
+        sections = ("Horaires et accueil sur site", "Première connexion", "Restauration") \
+            if self._with_workstation(progress) else ("Horaires et accueil sur site",)
+        for section in sections:
             known = list(getattr(self.knowledge, "passages", []) or [])
             passage = next((p for p in known if p.section == section), None) or next(
                 (p for p in self.knowledge.search(section) if p.section == section), None
@@ -511,7 +528,8 @@ class OnboardingAssistant:
         name = (identity.name or "").split()
         summary = f"{progress['progressLabel']}." if progress['total'] else "Aucune étape renseignée."
         card = self._card("day-one", {
-            **progress, "slot": await self._slot_card_data(identity, progress, slot) if slot else None, "guides": itinerary, "greeting": f"Bienvenue {name[0]}" if name else "Bienvenue",
+            **progress, "withWorkstation": self._with_workstation(progress),
+            "slot": await self._slot_card_data(identity, progress, slot) if slot else None, "guides": itinerary, "greeting": f"Bienvenue {name[0]}" if name else "Bienvenue",
             "summary": summary, "next": progress["nextStepLabel"] if progress["total"] else "Étapes à préciser par le support",
         })
         try:
@@ -538,7 +556,8 @@ class OnboardingAssistant:
             return Reply(result["message"])
         slot = result["handoverSlot"]
         if not slot:
-            return Reply("Aucun créneau de remise n'est encore proposé pour votre poste. Je vous préviendrai dès qu'un créneau sera proposé.")
+            return Reply("Aucun créneau de remise n'est encore proposé pour votre poste. Les RH vous proposeront un "
+                         "créneau dès que votre PC sera prêt ; je vous préviendrai ici.")
         return Reply(slot_sentence(slot), await self._cards_from(tools, action=action))
 
     async def _list_tickets(self, identity: UserIdentity, _data: dict[str, Any], _action: str) -> Reply:
@@ -592,11 +611,70 @@ class OnboardingAssistant:
         if original and original != reference:
             return Reply("Cette carte ne correspond plus à votre dossier actuel. Rouvrez « Mon premier jour ».")
         slot = result.get("handoverSlot")
-        if not slot:
-            return Reply("Aucun créneau n'est proposé actuellement. Rien n'a été envoyé.")
-        await tools.draft_comment(reference, f"Le créneau proposé le {slot['slotDateLabel']} de {slot['slotStartLabel']} à {slot['slotEndLabel']} ne me convient pas. Pourriez-vous me proposer un autre horaire ?")
-        cards = [self._card("comment-draft", d) for d in tools.artifacts.comment_drafts]
-        return Reply("Vous pouvez préciser vos disponibilités dans le brouillon. Rien n’a été envoyé ; le créneau reste proposé, non réservé dans votre agenda.", [c for c in cards if c])
+        if not slot or slot.get("slotState") != "proposed":
+            return Reply("Aucun créneau n'est en attente de votre réponse. Rien n'a été envoyé.")
+        when = f"{slot['slotDateLabel']} de {slot['slotStartLabel']} à {slot['slotEndLabel']}"
+        text = lambda value, **extra: {"type": "TextBlock", "text": value, "wrap": True, **extra}
+        card = {"type": "AdaptiveCard", "version": "1.4", "body": [
+            text("Proposer un autre créneau", weight="Bolder", size="Medium"),
+            text(f"Créneau proposé par les RH : {when}. Indiquez vos disponibilités ; les RH vous proposeront un "
+                 "nouveau créneau ici."),
+            {"type": "Input.Text", "id": "note", "maxLength": 300, "isMultiline": True,
+             "placeholder": "Ex. disponible le matin, ou après 14 h"},
+            text("Rien n’est envoyé tant que vous ne cliquez pas « Envoyer ma réponse ». Le créneau actuel reste "
+                 "proposé, non réservé dans votre agenda.", isSubtle=True, size="Small")],
+            "actions": [{"type": "Action.Submit", "title": "Envoyer ma réponse",
+                         "data": {"action": "decline_handover_slot", "slotStart": slot["slotStart"],
+                                  "ticketReference": reference}},
+                        {"type": "Action.Submit", "title": "Revoir le créneau", "data": {"action": "show_handover"}}]}
+        return Reply("Précisez vos disponibilités puis envoyez votre réponse aux RH. Rien n’a été envoyé ; le "
+                     "créneau reste proposé, non réservé dans votre agenda.", [card])
+
+    async def _answer_slot(self, identity: UserIdentity, data: dict[str, Any], accept: bool) -> Reply:
+        """Réponse du nouvel arrivant au créneau proposé par les RH : seul ce clic peut l'accepter."""
+        tools = self.tools_for(identity)
+        result = await tools.get_my_onboarding_progress()
+        if not result["found"]:
+            return Reply(result["message"])
+        progress, slot = result["progress"], result.get("handoverSlot")
+        original = data.get("ticketReference")
+        if original and original != progress["reference"]:
+            return Reply("Cette carte ne correspond plus à votre dossier actuel. Rouvrez « Mon premier jour ».")
+        if not slot or slot.get("slotState") != "proposed":
+            if slot and slot.get("slotState") == "accepted":
+                return Reply(slot_sentence(slot), await self._cards_from(tools, action="show_handover"))
+            return Reply("Aucun créneau n'est en attente de votre réponse. Rien n'a été envoyé.")
+        if data.get("slotStart") != slot["slotStart"]:
+            reply = Reply("Le créneau a changé depuis cette carte : voici la proposition actuelle. Rien n'a été envoyé.",
+                          await self._cards_from(tools, action="show_handover"))
+            return reply
+        note = " ".join(_text(data.get("note")).split())[:300] or None
+        await self.client.respond_handover(identity, progress["ticketId"], expected_version=progress["onboardingVersion"],
+                                           accept=accept, note=None if accept else note)
+        event("handover_answered", accepted=accept)
+        tools = self.tools_for(identity)
+        fresh = await tools.get_my_onboarding_progress()
+        # La réponse vient de cette conversation : la routine ne la renverra pas comme une nouveauté.
+        await self.conversations.set(f"notified:{identity.object_id}", {"snapshot": progress_snapshot(fresh)})
+        when = f"le {slot['slotDateLabel']} de {slot['slotStartLabel']} à {slot['slotEndLabel']}"
+        if self.on_handover_answer is not None:
+            self._spawn(self.on_handover_answer({
+                "kind": "handover_answer", "ticket": progress["ticketId"], "reference": progress["reference"],
+                "accepted": accept, "label": when, "note": note or "", "by": "newcomer",
+                "name": (identity.name or "").split(" ")[0] or "Le nouvel arrivant"}))
+        if accept:
+            return Reply(f"C’est noté : rendez-vous de remise de votre PC confirmé {when}. Les RH vous envoient "
+                         "l’invitation Outlook et le technicien vous remettra le poste. Pensez à votre pièce "
+                         "d’identité et à votre smartphone (enrôlement MFA sur place).",
+                         await self._cards_from(tools, action="show_handover"))
+        return Reply("Votre demande d’un autre créneau est transmise aux RH : ils vous proposeront un nouveau "
+                     "créneau ici. Rien n’est réservé dans votre agenda.")
+
+    async def _accept_slot(self, identity: UserIdentity, data: dict[str, Any], _action: str) -> Reply:
+        return await self._answer_slot(identity, data, True)
+
+    async def _decline_slot(self, identity: UserIdentity, data: dict[str, Any], _action: str) -> Reply:
+        return await self._answer_slot(identity, data, False)
 
     # ---------------------------------------------------------- installation
     async def on_installation(
@@ -624,6 +702,7 @@ class OnboardingAssistant:
             "caseReference": "en préparation",
             "done": 0,
             "total": 0,
+            "withWorkstation": not self.workstation_gate,
         }
         try:
             result = await self.tools_for(identity).get_my_onboarding_progress()
@@ -637,6 +716,7 @@ class OnboardingAssistant:
                 caseReference=progress.get("reference") or data["caseReference"],
                 done=progress.get("done", 0),
                 total=progress.get("total", 0),
+                withWorkstation=self._with_workstation(progress),
             )
         return data
 
@@ -749,11 +829,19 @@ class OnboardingAssistant:
             if previous is None and record.get("hash"):
                 # Les anciens marqueurs précèdent les instants ISO ajoutés pour l’agenda personnel.
                 slot = result.get("handoverSlot")
-                legacy_slot = {k: v for k, v in slot.items() if k not in ("slotStart", "slotEnd")} if slot else None
-                if record["hash"] in (legacy_hash(result), legacy_hash({**result, "handoverSlot": legacy_slot})):
+                newer = ("slotState", "slotProposed")
+                with_instants = {k: v for k, v in slot.items() if k not in newer} if slot else None
+                legacy_slot = {k: v for k, v in slot.items() if k not in ("slotStart", "slotEnd", *newer)} if slot else None
+                if record["hash"] in (legacy_hash(result), legacy_hash({**result, "handoverSlot": with_instants}),
+                                      legacy_hash({**result, "handoverSlot": legacy_slot})):
                     await self.conversations.set(key, {"snapshot": current})
                     return "unchanged"
-            refreshed = await notifier(reference, Reply(notification_text(current, previous), await self._cards_from(tools, action="show_progress")))
+            reply = await self._notification(tools, result, current, previous)
+            if reply is None:
+                # Étape technique avant la remise : rien à faire pour le nouvel arrivant, qui n'a pas encore de poste.
+                await self.conversations.set(key, {"snapshot": current})
+                return "unchanged"
+            refreshed = await notifier(reference, reply)
             if isinstance(refreshed, dict) and refreshed != reference:
                 # Conversation recréée par l'envoi : les prochaines notifications partent directement.
                 await self.conversations.set(f"conversation:{oid}", refreshed)
@@ -761,3 +849,31 @@ class OnboardingAssistant:
             await self._mark_stale(oid)  # l'historique est gardé mais ne doit pas contredire le dossier
             event("proactive_notified")
             return "notified"
+
+    async def _notification(self, tools: OnboardingTools, result: dict[str, Any], current: dict[str, Any],
+                            previous: dict[str, Any] | None) -> Reply | None:
+        """Message proactif ; avant la remise (pilote), seulement l'accueil et le créneau, en format court."""
+        if previous is not None and previous.get("reference") != current["reference"]:
+            previous = None
+        progress = result["progress"]
+        if not self.workstation_gate or progress.get("handedOver"):
+            return Reply(notification_text(current, previous), await self._cards_from(tools, action="show_progress"))
+        slot = result.get("handoverSlot")
+        if previous is None:
+            text = (f"Bienvenue ! Votre compte est créé et votre arrivée se prépare (dossier {current['reference']}, "
+                    f"{current['done']}/{current['total']} étapes). Votre poste vous sera remis le jour de votre "
+                    f"arrivée, le {progress['arrivalDateLabel']} : les RH vous proposeront ici un créneau de remise, à "
+                    "accepter depuis Teams mobile ou web. Aucune autre action n’est attendue de votre part d’ici là.")
+            if slot:
+                text += " " + slot_sentence(slot)
+            return Reply(text, await self._cards_from(tools, action="show_progress" if slot else "progress_only"))
+        if current.get("slot") == previous.get("slot"):
+            return None
+        if not slot:
+            return Reply("Les RH vont vous proposer un nouveau créneau de remise de votre PC : je vous préviens ici.")
+        if slot.get("slotState") == "accepted":
+            lead = "Votre rendez-vous de remise du PC est confirmé"
+            lead += " (les RH ont transmis votre accord)." if "RH" in slot.get("slotStatusLabel", "") else "."
+        else:
+            lead = "Les RH vous proposent un créneau pour la remise de votre PC, avec le technicien."
+        return Reply(f"{lead} {slot_sentence(slot)}", await self._cards_from(tools, action="show_handover"))

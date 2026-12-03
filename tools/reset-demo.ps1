@@ -51,4 +51,4 @@ if ($RestartMcp) {
         Write-Host "Révision MCP redémarrée : $rev"
     }
 }
-Write-Host 'Prêt : côté technicien, « dossier » puis « Déclarer cette arrivée ».'
+Write-Host "Prêt : côté RH, « bonjour » puis « Déclarer l'arrivée de Camille (démo) »."

@@ -1,4 +1,5 @@
-"""Espace RH : déclarer une arrivée, suivre sa frise, relancer le support, planifier l'accueil (Work IQ).
+"""Espace RH : déclarer une arrivée (ticket dans l'ITSM), suivre sa frise, relancer le support, proposer la réunion
+de remise du PC (Work IQ) et la confirmer pour le nouvel arrivant en cas d'accord obtenu par téléphone.
 
 Profil sans droit technicien : vue publique du ticketing (aucune note interne), aucune validation d'étape.
 Comme l'espace technicien, ce parcours est déterministe et n'est jamais exposé au modèle ; seules les questions
@@ -10,7 +11,7 @@ import logging
 import re
 import time
 import uuid
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from typing import Any
 
 import httpx
@@ -21,39 +22,36 @@ from mock_api.store import HR_ID, OTHER_COLLABORATOR_ID, TASK_TEMPLATE
 from .arrival_parser import ARRIVAL_INTENT, long_date
 from .assistant import Reply
 from .identity import UserIdentity
-from .technician import PLAN_WORDS, RESET_WORDS, TechnicianDesk
+from .technician import PLAN_WORDS, RESET_WORDS, TechnicianDesk, demo_arrival_date
 from .workiq_search import is_question, is_search
-from .timeline import (FOLLOW_UP_MARK, LABELS, PARIS, WATCH_DAYS, card_body, countdown, days_left, milestones,
-                       risks, short, summary)
+from .timeline import (ACCOUNT_DAYS, FOLLOW_UP_MARK, LABELS, PARIS, PC_READY, WATCH_DAYS, card_body, countdown,
+                       days_left, handover, milestones, pc_ready, risks, short, summary)
+
+__all__ = ['HRDesk', 'demo_arrival_date']
 
 logger = logging.getLogger(__name__)
 HR_ACTION, HR_HOME, HR_TIMELINE = 'pilot_hr_confirm', 'pilot_hr_home', 'pilot_hr_timeline'
 HR_FOLLOW, HR_DEMO = 'pilot_hr_follow', 'pilot_hr_declare_demo'
 HR_PLAN, HR_PLAN_PICK, HR_PLAN_SEND = 'pilot_hr_plan', 'pilot_hr_plan_pick', 'pilot_hr_plan_send'
+# Réunion de remise : invitation Outlook après l'accord ; repli « accord obtenu par téléphone ».
+HR_INVITE, HR_CONFIRM = 'pilot_hr_invite', 'pilot_hr_confirm_for_newcomer'
 HR_LOCATION = 'Accueil RH · salle d’accueil (site fictif)'
 TIMELINE_WORDS = re.compile(r'frise|avancement|suivi|dossier|o[uù] en est|retard|camille', re.I)
 UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 KEY_BY_LABEL = {label: key for key, label in TASK_TEMPLATE}
 DEMO_PERSON = {'name': 'Camille (pilote fictif)', 'department': 'Exploitation (fictif)',
                'location': 'Site fictif - bâtiment A'}
-
-
-def demo_arrival_date(today: date) -> date:
-    """Arrivée de démonstration dans deux semaines (jour ouvré) : aucune échéance n'est encore dépassée."""
-    day = today + timedelta(days=WATCH_DAYS)
-    while day.weekday() >= 5:
-        day += timedelta(days=1)
-    return day
+PHONE_NOTE = 'accord obtenu par téléphone'
 
 
 class HRDesk(TechnicianDesk):
     ACTION, HOME, QUEUE, DOSSIER = HR_ACTION, HR_HOME, HR_HOME, HR_TIMELINE
-    PLAN, PLAN_PICK, PLAN_SEND = HR_PLAN, HR_PLAN_PICK, HR_PLAN_SEND
-    PLAN_TITLE, PLAN_WHAT, PLAN_KEY = '📅 Planifier l’accueil RH', 'le rendez-vous d’accueil RH', 'hr-welcome'
+    PLAN, PLAN_PICK, PLAN_SEND, INVITE = HR_PLAN, HR_PLAN_PICK, HR_PLAN_SEND, HR_INVITE
+    PLAN_TITLE, PLAN_WHAT, PLAN_KEY = '📅 Proposer la réunion de remise du PC', 'la réunion de remise du PC', 'handover'
     LOCATION = HR_LOCATION
-    PLAN_NOTE = ('L’envoi crée l’événement dans votre agenda via Work IQ ; Outlook envoie l’invitation à Camille. '
-                 'Le rendez-vous est aussi tracé dans le dossier d’arrivée.')
-    RECORDED = 'Rendez-vous tracé dans le dossier d’arrivée.'
+    PLAN_NOTE = ('L’envoi propose ce créneau à Camille dans sa conversation Teams (lisible sur mobile ou web : elle '
+                 'n’a pas encore son poste) et prévient le technicien. Rien n’est réservé : l’invitation Outlook se '
+                 'crée après l’accord de Camille. Sans réponse, vous pourrez confirmer pour elle après un appel.')
     SEARCH, SPACE = 'pilot_hr_search', 'Espace RH'
     EVENT_SEND = 'pilot_hr_workiq_event'
 
@@ -61,11 +59,39 @@ class HRDesk(TechnicianDesk):
     def owner(self) -> str:
         return self.profiles.hr or ''
 
+    @property
+    def plans_handover(self) -> bool:
+        return True
+
     def _nav(self) -> list[dict[str, Any]]:
         return [{'type': 'Action.Submit', 'title': 'Tableau de bord RH', 'data': {'action': HR_HOME}}]
 
-    def plan_button(self) -> dict[str, Any]:
-        return {'type': 'Action.Submit', 'title': '📅 Planifier l’accueil RH (Work IQ)', 'data': {'action': HR_PLAN}}
+    def plan_button(self, title: str = '📅 Proposer la réunion de remise (Work IQ)') -> dict[str, Any]:
+        return {'type': 'Action.Submit', 'title': title, 'data': {'action': HR_PLAN}}
+
+    def _plan_others(self) -> tuple[str, ...]:
+        # Le technicien remet le PC : son agenda est consulté et il est invité (si Work IQ résout son adresse).
+        return (self.profiles.technician,) if self.profiles.technician else ()
+
+    async def _after_plan(self, http: httpx.AsyncClient, lead: str) -> Reply:
+        if await self._detail(http, TICKET_ID) is None:
+            return await self._dashboard(http, lead)
+        return await self._timeline(http, TICKET_ID, lead)
+
+    def handover_actions(self, detail) -> list[dict[str, Any]]:
+        """Actions RH sur la réunion de remise, selon l'état du dossier de Camille (seule arrivante avec Teams)."""
+        if detail['ticket']['id'] != TICKET_ID or any(
+                t['key'] == 'pc_handover' and t['status'] == 'done' for t in detail.get('tasks') or []):
+            return []
+        slot = handover(detail)
+        if slot['status'] == 'accepted':
+            invite = self.invite_button(detail)
+            return [invite] if invite else []
+        if slot['status'] == 'proposed':
+            return [{'type': 'Action.Submit', 'title': '📞 Confirmer pour Camille (accord par téléphone)',
+                     'data': {'action': HR_CONFIRM, 'start': slot['start'].isoformat()}},
+                    self.plan_button('📅 Proposer un autre créneau')]
+        return [self.plan_button()] if pc_ready(detail) else []
 
     def _arrival_payload(self, fields: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
         # Camille est la seule arrivante du pilote avec un compte Teams : son dossier lui est rattaché.
@@ -92,8 +118,10 @@ class HRDesk(TechnicianDesk):
         return self._timeline_reply(detail)
 
     async def _created(self, detail, created: dict[str, Any]) -> Reply:
-        return self._timeline_reply(detail, f"Arrivée déclarée : {created['reference']}. Le support est prévenu "
-                                            'dans Teams et la frise se mettra à jour à chaque étape.')
+        return self._timeline_reply(detail, f"Arrivée déclarée : {created['reference']} (ticket créé dans l’ITSM). "
+                                            'Le technicien est prévenu dans Teams ; le compte sera créé par '
+                                            f'l’automatisation à J-{ACCOUNT_DAYS}. La frise se met à jour à chaque '
+                                            'étape.')
 
     # ------------------------------------------------------------------ vues
     def _timeline_reply(self, detail, lead: str = '') -> Reply:
@@ -104,15 +132,16 @@ class HRDesk(TechnicianDesk):
         if lead:
             body.insert(0, {'type': 'TextBlock', 'text': lead, 'wrap': True, 'weight': 'Bolder'})
         ticket_id = detail['ticket']['id']
-        actions = []
-        if any(t['status'] != 'done' for t in detail.get('tasks') or []):
+        actions = self.handover_actions(detail)
+        if any(t['status'] != 'done' and t['key'] in ('hardware', 'software', 'account')
+               for t in detail.get('tasks') or []):
             actions.append({'type': 'Action.Submit', 'title': '📣 Relancer le support',
                             'data': {'action': HR_FOLLOW, 'ticketId': ticket_id}})
-        if ticket_id == TICKET_ID:
-            actions.append(self.plan_button())
         actions += [{'type': 'Action.Submit', 'title': 'Actualiser', 'data': {'action': HR_TIMELINE,
                                                                             'ticketId': ticket_id}},
                     *self._nav()]
+        # Adaptive Cards : au-delà de cinq actions, Teams en masque une partie.
+        actions = actions[:5]
         text = f'{lead} ' if lead else ''
         ticket = detail['ticket']
         return Reply(f"{text}Frise {reference} ({name}, {ticket.get('done', 0)}/{ticket.get('total', 0)} étapes) : "
@@ -167,6 +196,10 @@ class HRDesk(TechnicianDesk):
         camille = any(r['id'] == TICKET_ID for r in arrivals)
         if not arrivals:
             body.append(text('Aucune arrivée en cours.'))
+        body.append(text(f'Qui fait quoi : vous déclarez l’arrivée (ticket créé dans l’ITSM) et organisez la réunion '
+                         f'de remise ; le compte est créé par l’automatisation à J-{ACCOUNT_DAYS} ; le technicien '
+                         'prépare le matériel et les logiciels ; le nouvel arrivant accepte le créneau dans Teams.',
+                         isSubtle=True, size='Small', separator=True))
         body.append(text('Pour déclarer une arrivée, écrivez par exemple : « Déclare l’arrivée de Jordan Martin le '
                          '5 janvier, service Comptabilité, site Saint-Denis ». Un aperçu est toujours affiché avant '
                          'création.', isSubtle=True, size='Small', separator=True))
@@ -177,7 +210,9 @@ class HRDesk(TechnicianDesk):
             actions.append({'type': 'Action.Submit', 'title': '➕ Déclarer l’arrivée de Camille (démo)',
                             'data': {'action': HR_DEMO}})
         else:
-            actions.append(self.plan_button())
+            actions.append({'type': 'Action.Submit', 'title': 'Frise de Camille',
+                            'data': {'action': HR_TIMELINE, 'ticketId': TICKET_ID}})
+            actions += next((self.handover_actions(d) for r, d, _ in listed if r['id'] == TICKET_ID), [])[:2]
         actions.append({'type': 'Action.Submit', 'title': 'Actualiser', 'data': {'action': HR_HOME}})
         summary_text = (f'{len(arrivals)} arrivée(s) suivie(s), dont {late} avec un retard.'
                         + ('' if camille else ' L’arrivée de Camille n’est pas encore déclarée.'))
@@ -194,8 +229,14 @@ class HRDesk(TechnicianDesk):
             return Reply('Aucune étape ouverte sur ce dossier : pas de relance nécessaire.')
         today = datetime.now(PARIS).date()
         name, reference, arrival = self._who(detail)
-        late = risks(milestones(detail, today))
-        focus = late[0].label if late else next(LABELS[t['key']] for t in detail['tasks'] if t['status'] != 'done')
+        # Relance sur une étape du support (compte, matériel, logiciels), jamais sur la réunion pilotée par les RH.
+        technical = ('account', 'hardware', 'software')
+        late = [r for r in risks(milestones(detail, today)) if r.key in technical]
+        opened = [LABELS[t['key']] for t in sorted(detail['tasks'], key=lambda t: t.get('position') or 0)
+                  if t['status'] != 'done' and t['key'] in technical]
+        if not late and not opened:
+            return Reply('Les étapes du support sont terminées : pas de relance nécessaire.')
+        focus = late[0].label if late else opened[0]
         text = lambda value, **extra: {'type': 'TextBlock', 'text': value, 'wrap': True, **extra}
         body = [text(f'📣 Relancer le support · {name} · {reference}', weight='Bolder', size='Medium'),
                 text(f'Étape à débloquer : **{focus}** · arrivée le {arrival} '
@@ -207,62 +248,88 @@ class HRDesk(TechnicianDesk):
         return await self._offer(f'Relance du support sur {reference} : vérifiez le message puis envoyez.',
                                  'Envoyer la relance', {'op': 'follow', 'ticket': ticket_id, 'focus': focus}, body)
 
-    # --------------------------------------------------- Work IQ : accueil RH
-    def _invitation(self, detail, organizer: str) -> dict[str, Any]:
-        ticket = detail['ticket']
-        prepare = ['Pièce d’identité et RIB (dossier administratif).',
-                   'Questions éventuelles sur le contrat, la mutuelle ou les horaires.']
-        steps = ['Accueil et présentation du service.', 'Parcours d’intégration des premières semaines.',
-                 'Point administratif (badge, restauration, transports).',
-                 'Contacts utiles : manager, support informatique, RH.']
-        subject = f'Accueil RH · Camille · {REFERENCE}'
-        items = lambda rows: ''.join(f'<li>{r}</li>' for r in rows)
-        html = (f'<p>Bonjour Camille,</p><p>Bienvenue ! Ce rendez-vous de 30 minutes lance votre intégration '
-                f'(dossier <b>{REFERENCE}</b>, {ticket["done"]}/{ticket["total"]} étapes de préparation réalisées).</p>'
-                f'<p><b>À apporter</b></p><ul>{items(prepare)}</ul><p><b>Programme</b></p><ul>{items(steps)}</ul>'
-                f'<p>Lieu : {HR_LOCATION}.<br/>Organisatrice : {organizer or "ressources humaines"}.</p>'
-                '<p><i>Invitation préparée par l’assistant Teams d’onboarding (POC, données fictives).</i></p>')
-        plain = f'Dossier {REFERENCE}. À apporter : ' + ' '.join(prepare) + ' Programme : ' + ' '.join(steps)
-        return {'subject': subject, 'html': html, 'plain': plain, 'prepare': prepare, 'steps': steps, 'remaining': []}
+    # ------------------------------------------- réunion de remise : repli « accord par téléphone »
+    async def _confirm_offer(self, http: httpx.AsyncClient, start_iso) -> Reply:
+        detail = await self._detail(http, TICKET_ID)
+        slot = handover(detail) if detail else {'status': 'none'}
+        if slot['status'] != 'proposed' or not isinstance(start_iso, str) or slot['start'].isoformat() != start_iso:
+            return self._timeline_reply(detail, 'Aucun créneau en attente de la réponse de Camille : rien à '
+                                                'confirmer.') if detail else Reply('Dossier introuvable.')
+        label = self._slot_label(slot['start'], slot['end'])
+        text = lambda value, **extra: {'type': 'TextBlock', 'text': value, 'wrap': True, **extra}
+        body = [text('📞 Confirmer pour Camille', weight='Bolder', size='Medium'),
+                text(f'Créneau proposé : **{label}** ({REFERENCE}).'),
+                text('À utiliser seulement si Camille a donné son accord par téléphone (sans poste, elle peut ne '
+                     'pas avoir vu le message). La confirmation est tracée dans le dossier « par les RH pour le '
+                     f'nouvel arrivant ({PHONE_NOTE}) », Camille et le technicien sont prévenus dans Teams.'),
+                text('Ensuite seulement, vous pourrez envoyer l’invitation Outlook.', isSubtle=True, size='Small')]
+        return await self._offer(f'Confirmer le créneau du {label} pour Camille ? Vérifiez puis confirmez.',
+                                 'Confirmer pour Camille', {'op': 'confirm_for', 'ticket': TICKET_ID,
+                                                            'start': start_iso, 'version': slot['version']}, body)
 
-    async def _record_slot(self, http: httpx.AsyncClient, me: dict[str, Any], detail, start: datetime,
-                           end: datetime) -> None:
-        http.headers['X-CSRF-TOKEN'] = me['csrfToken']
-        label = self._slot_label(start, end)
-        (await http.post(f'/api/tickets/{TICKET_ID}/comments', json={
-            'body': f'📅 Rendez-vous d’accueil RH proposé : {label} ({HR_LOCATION}).',
-            'internal': False})).raise_for_status()
+    async def _confirm_for(self, http: httpx.AsyncClient, card: dict[str, Any]) -> Reply:
+        detail = await self._detail(http, TICKET_ID)
+        slot = handover(detail) if detail else {'status': 'none'}
+        if slot['status'] != 'proposed' or slot['start'].isoformat() != card.get('start'):
+            return Reply('Le créneau a changé ou a déjà reçu une réponse. Rien n’a été modifié.')
+        (await http.post(f'/api/tickets/{TICKET_ID}/handover/response', json={
+            'expectedVersion': card['version'], 'accept': True, 'onBehalf': True,
+            'note': PHONE_NOTE})).raise_for_status()
+        detail = await self._detail(http, TICKET_ID)
+        if handover(detail)['status'] != 'accepted':
+            raise ValueError('Confirmation non vérifiable.')
+        label = self._slot_label(slot['start'], slot['end'])
+        self._changed = True
+        self._events.append({'kind': 'handover_answer', 'ticket': TICKET_ID, 'reference': REFERENCE,
+                             'name': 'Camille', 'accepted': True, 'label': label, 'by': 'hr'})
+        return self._timeline_reply(detail, f'Créneau du {label} confirmé pour Camille ({PHONE_NOTE}), tracé dans '
+                                            'le dossier. Camille et le technicien sont prévenus ; envoyez maintenant '
+                                            'l’invitation Outlook.')
 
     # ------------------------------------------------------- notifications
     async def notify_event(self, event: dict[str, Any], send) -> None:
-        """Événement côté support (étape, retard, remise, déclaration) : la frise à jour part aux RH."""
-        if not self.owner or event.get('kind') not in ('step', 'delay', 'handover', 'arrival'):
+        """Événement venu du support, de l'automatisation ou du nouvel arrivant : la frise à jour part aux RH."""
+        kind = event.get('kind')
+        if not self.owner or kind not in ('step', 'delay', 'handover', 'arrival', 'handover_answer'):
             return
+        if kind in ('handover', 'handover_answer') and event.get('by') == 'hr':
+            return  # Action faite depuis cet espace : déjà affichée.
         async with self._client() as http:
             detail = await self._detail(http, event['ticket'])
         if detail is None:
             return
         name, reference, _ = self._who(detail)
         ticket = detail['ticket']
-        lead = {
-            'step': f"✅ Étape « {event.get('label', '')} » validée par le support ({reference}, "
-                    f"{ticket['done']}/{ticket['total']}).",
-            'delay': f"⚠️ Retard signalé par le support sur {reference} ({name}) : « {event.get('label', '')} » — "
-                     f"{event.get('reason', '')}. Vous pouvez relancer le support ou prévenir le manager.",
-            'handover': f"📅 Remise du PC proposée à {name} : {event.get('label', '')} ({reference}).",
-            'arrival': f'📥 Le support a déclaré l’arrivée {reference} ({name}).',
-        }[event['kind']]
-        if event['kind'] == 'delay' and event.get('label') in KEY_BY_LABEL:
+        if kind == 'step' and event.get('by') == 'automation':
+            lead = (f'🤖 Compte de {name} créé par l’automatisation de l’annuaire (J-{ACCOUNT_DAYS}, {reference}, '
+                    f"{ticket['done']}/{ticket['total']}). {name} reçoit son message d’accueil dans Teams, lisible "
+                    'sur mobile ou web.')
+        elif kind == 'step':
+            lead = (f"✅ Étape « {event.get('label', '')} » validée par le technicien ({reference}, "
+                    f"{ticket['done']}/{ticket['total']}).")
+            if event.get('key') in PC_READY and pc_ready(detail) and handover(detail)['status'] == 'none':
+                lead += (' Le PC est prêt : proposez la réunion de remise à Camille.' if ticket['id'] == TICKET_ID
+                         else ' Le PC est prêt : organisez la remise.')
+        elif kind == 'handover_answer':
+            lead = (f"✅ {name} a accepté le créneau de remise : {event.get('label', '')} ({reference}). Envoyez "
+                    'l’invitation Outlook ; le technicien est prévenu.' if event.get('accepted') else
+                    f"🔁 {name} demande un autre créneau de remise ({reference})"
+                    + (f" : « {event['note']} »" if event.get('note') else '') + '. Proposez-en un nouveau.')
+        else:
+            lead = {
+                'delay': f"⚠️ Retard signalé par le technicien sur {reference} ({name}) : « {event.get('label', '')} » "
+                         f"— {event.get('reason', '')}. Vous pouvez relancer le support ou prévenir le manager.",
+                'handover': f"📅 Remise du PC proposée à {name} par le technicien : {event.get('label', '')} "
+                            f'({reference}).',
+                'arrival': f'📥 Le support a déclaré l’arrivée {reference} ({name}).',
+            }[kind]
+        if kind == 'delay' and event.get('label') in KEY_BY_LABEL:
             # Le balayage ne renverra pas la même alerte.
             await self.cards.set_if_absent(self._alert_key(ticket['id'], KEY_BY_LABEL[event['label']]), {'at': time.time()})
         await send(self.owner, self._timeline_reply(detail, lead))
 
     def _alert_key(self, ticket_id: str, key: str) -> str:
         return f'hr-alert:{self.profiles.tenant}:{ticket_id}:{key}'
-
-    def _client(self) -> httpx.AsyncClient:
-        return httpx.AsyncClient(base_url=self.base_url, transport=self.transport, trust_env=False,
-                                 headers={'X-User-Object-Id': self.owner}, timeout=8)
 
     async def sweep(self, send) -> dict[str, int]:
         """Routine : échéance dépassée sur une arrivée déclarée par les RH → une alerte par étape."""
@@ -339,6 +406,10 @@ class HRDesk(TechnicianDesk):
                     return await self._plan_pick(http, data.get('token'), data.get('slot'))
                 if action == HR_PLAN_SEND:
                     return await self._plan_send(http, me, identity, data.get('token'), data.get('slot'))
+                if action == HR_INVITE:
+                    return await self._invite_send(http, identity, data.get('start'))
+                if action == HR_CONFIRM:
+                    return await self._confirm_offer(http, data.get('start'))
                 parsed = self._parse(data)
                 if parsed is None:
                     return Reply('Action non reconnue. Écrivez « bonjour » pour revenir au tableau de bord RH.')
@@ -377,9 +448,15 @@ class HRDesk(TechnicianDesk):
                                          'name': name, 'note': note})
                     return self._timeline_reply(detail, '📣 Relance envoyée : le technicien est prévenu dans Teams '
                                                         'et la relance est tracée dans le dossier.')
+                if card.get('op') == 'confirm_for':
+                    await self.cards.delete(self._card_key(handle[0]))
+                    return await self._confirm_for(http, card)
                 return Reply('Action non reconnue. Revenez au tableau de bord RH.')
         except httpx.HTTPStatusError as exc:
             logger.warning('hr_turn_http_%s', exc.response.status_code)
+            if exc.response.status_code == 409:
+                return Reply('Le dossier a changé entre-temps (réponse de Camille ou nouvelle proposition). Rouvrez '
+                             'la frise ; rien n’a été modifié.')
         except Exception as exc:
             logger.warning('hr_turn_unavailable: %s: %s', type(exc).__name__, str(exc)[:200])
         return Reply('Impossible de lire le ticketing pour le moment. Réessayez dans un instant ; rien n’a été modifié.')

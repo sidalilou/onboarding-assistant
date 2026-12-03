@@ -38,12 +38,15 @@ SAMPLE = {
     "slotDateLabel": "1er décembre 2026",
     "slotStartLabel": "10:30",
     "slotEndLabel": "11:00",
+    "slotStart": "2026-12-01T09:30:00Z",
+    "slotState": "proposed",
+    "slotProposed": True,
 }
 
 EXPECTED_ACTIONS = {
     "ticket-draft": {"confirm_ticket", "cancel_ticket"},
     "comment-draft": {"confirm_comment", "cancel_comment"},
-    "handover-slot": {"request_other_slot"},
+    "handover-slot": {"accept_handover_slot", "request_other_slot"},
 }
 
 
@@ -82,9 +85,27 @@ def _walk(node):
             yield from _walk(value)
 
 
-def test_slot_is_only_shown_when_proposed():
+def test_slot_is_only_shown_when_proposed_or_accepted():
     assert slot_labels({"handoverStatus": "none"}, "Europe/Paris") is None
     assert slot_labels({}, "Europe/Paris") is None
+    slot = {"handoverStartAt": "2026-12-01T09:30:00Z", "handoverEndAt": "2026-12-01T10:00:00Z"}
+    assert slot_labels({**slot, "handoverStatus": "declined"}, "Europe/Paris") is None
+    accepted = slot_labels({**slot, "handoverStatus": "accepted", "handoverAnsweredBy": "newcomer"}, "Europe/Paris")
+    assert accepted["slotState"] == "accepted" and not accepted["slotProposed"]
+    assert CONFIRMED_WORD.search(slot_sentence(accepted)) and "accepté" in slot_sentence(accepted)
+    by_hr = slot_labels({**slot, "handoverStatus": "accepted", "handoverAnsweredBy": "hr"}, "Europe/Paris")
+    assert "RH" in by_hr["slotStatusLabel"]
+
+
+@pytest.mark.parametrize("folder", [FALLBACK_DIR, TEAMS_DIR])
+def test_accepted_slot_card_drops_the_answer_buttons_and_offers_the_calendar(folder):
+    data = {**SAMPLE, "slotState": "accepted", "slotProposed": False, "calendarCardId": "c" * 40,
+            "slotStatusLabel": "Rendez-vous confirmé — vous avez accepté ce créneau"}
+    actions = {a["action"] for a in find_actions(CardRenderer([folder]).render("handover-slot", data))}
+    assert actions == {"preview_calendar_slot"}
+    proposed = CardRenderer([folder]).render("handover-slot", SAMPLE)
+    assert not CONFIRMED_WORD.search(card_text(proposed))
+    assert "preview_calendar_slot" not in {a["action"] for a in find_actions(proposed)}
 
 
 def test_slot_labels_use_display_timezone():
@@ -101,7 +122,7 @@ def test_slot_labels_use_display_timezone():
 
 
 def test_slot_is_never_called_confirmed_anywhere():
-    """Décision : le contrat n'expose aucun statut « confirmé » vérifiable pour le créneau."""
+    """Tant que le nouvel arrivant n'a pas accepté, le créneau n'est jamais présenté comme confirmé."""
     h = make_harness()
     assert not CONFIRMED_WORD.search(SLOT_STATUS_LABEL)
     reply, sink = run(h.say("Quand a lieu la remise de mon PC ?", streaming=True))

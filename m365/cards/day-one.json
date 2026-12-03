@@ -1,32 +1,189 @@
 {
-  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json", "type": "AdaptiveCard", "version": "1.5", "msteams": {"width": "Full"},
+  "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+  "type": "AdaptiveCard",
+  "version": "1.5",
+  "msteams": {
+    "width": "Full"
+  },
   "body": [
-    {"type":"Container","style":"accent","bleed":true,"items":[
-      {"type":"TextBlock","text":"MON PREMIER JOUR   /   ${reference}","weight":"Bolder","size":"Small","wrap":true},
-      {"type":"TextBlock","text":"${greeting}","size":"ExtraLarge","weight":"Bolder","spacing":"Small","wrap":true},
-      {"type":"TextBlock","text":"${arrivalDateLabel}  ·  ${locationLabel}","spacing":"None","wrap":true}
-    ]},
-    {"type":"TextBlock","text":"${summary}","weight":"Bolder","size":"Medium","wrap":true,"spacing":"Medium"},
-    {"type":"TextBlock","text":"${progressBar}","spacing":"None","wrap":true,"$when":"${total}"},
-    {"type":"TextBlock","text":"Prochaine étape du dossier : **${next}**","wrap":true,"spacing":"Small"},
-    {"type":"Container","style":"emphasis","spacing":"Medium","$when":"${slot}","items":[
-      {"type":"TextBlock","text":"REMISE DU PC","size":"Small","weight":"Bolder","wrap":true},
-      {"type":"TextBlock","text":"${slot.slotDateLabel}  ·  ${slot.slotStartLabel} – ${slot.slotEndLabel}","weight":"Bolder","spacing":"Small","wrap":true},
-      {"type":"TextBlock","text":"${slot.slotStatusLabel} par le support","spacing":"None","wrap":true}
-    ]},
-    {"type":"TextBlock","$when":"${!slot}","text":"Remise du PC : aucun créneau proposé pour le moment.","wrap":true},
-    {"type":"Container","id":"guide","isVisible":false,"separator":true,"items":[
-      {"type":"Container","$data":"${guides}","items":[
-        {"type":"TextBlock","text":"${heading}","weight":"Bolder","wrap":true},
-        {"type":"TextBlock","text":"${body}","spacing":"Small","wrap":true},
-        {"type":"TextBlock","text":"Source : ${source}","spacing":"Small","size":"Small","isSubtle":true,"wrap":true}
-      ]}
-    ]}
+    {
+      "type": "Container",
+      "style": "accent",
+      "bleed": true,
+      "items": [
+        {
+          "type": "TextBlock",
+          "text": "MON PREMIER JOUR   /   ${reference}",
+          "weight": "Bolder",
+          "size": "Small",
+          "wrap": true
+        },
+        {
+          "type": "TextBlock",
+          "text": "${greeting}",
+          "size": "ExtraLarge",
+          "weight": "Bolder",
+          "spacing": "Small",
+          "wrap": true
+        },
+        {
+          "type": "TextBlock",
+          "text": "${arrivalDateLabel}  ·  ${locationLabel}",
+          "spacing": "None",
+          "wrap": true
+        }
+      ]
+    },
+    {
+      "type": "TextBlock",
+      "text": "${summary}",
+      "weight": "Bolder",
+      "size": "Medium",
+      "wrap": true,
+      "spacing": "Medium"
+    },
+    {
+      "type": "TextBlock",
+      "text": "${progressBar}",
+      "spacing": "None",
+      "wrap": true,
+      "$when": "${total}"
+    },
+    {
+      "type": "TextBlock",
+      "text": "Prochaine étape du dossier : **${next}**",
+      "wrap": true,
+      "spacing": "Small"
+    },
+    {
+      "type": "TextBlock",
+      "$when": "${!withWorkstation}",
+      "text": "Votre poste vous sera remis le jour de votre arrivée : d’ici là, ce fil se consulte sur Teams mobile ou web.",
+      "isSubtle": true,
+      "size": "Small",
+      "wrap": true,
+      "spacing": "Small"
+    },
+    {
+      "type": "Container",
+      "style": "emphasis",
+      "spacing": "Medium",
+      "$when": "${slot}",
+      "items": [
+        {
+          "type": "TextBlock",
+          "text": "REMISE DU PC",
+          "size": "Small",
+          "weight": "Bolder",
+          "wrap": true
+        },
+        {
+          "type": "TextBlock",
+          "text": "${slot.slotDateLabel}  ·  ${slot.slotStartLabel} – ${slot.slotEndLabel}",
+          "weight": "Bolder",
+          "spacing": "Small",
+          "wrap": true
+        },
+        {
+          "type": "TextBlock",
+          "text": "${slot.slotStatusLabel}",
+          "spacing": "None",
+          "wrap": true
+        },
+        {
+          "type": "TextBlock",
+          "$when": "${slot.slotProposed}",
+          "text": "Proposé par les RH, avec le technicien : répondez ci-dessous.",
+          "spacing": "None",
+          "isSubtle": true,
+          "wrap": true
+        }
+      ]
+    },
+    {
+      "type": "TextBlock",
+      "$when": "${!slot}",
+      "text": "Remise du PC : aucun créneau proposé pour le moment. Les RH le proposeront quand votre PC sera prêt.",
+      "wrap": true
+    },
+    {
+      "type": "Container",
+      "id": "guide",
+      "isVisible": false,
+      "separator": true,
+      "items": [
+        {
+          "type": "Container",
+          "$data": "${guides}",
+          "items": [
+            {
+              "type": "TextBlock",
+              "text": "${heading}",
+              "weight": "Bolder",
+              "wrap": true
+            },
+            {
+              "type": "TextBlock",
+              "text": "${body}",
+              "spacing": "Small",
+              "wrap": true
+            },
+            {
+              "type": "TextBlock",
+              "text": "Source : ${source}",
+              "spacing": "Small",
+              "size": "Small",
+              "isSubtle": true,
+              "wrap": true
+            }
+          ]
+        }
+      ]
+    }
   ],
-  "actions":[
-    {"type":"Action.ToggleVisibility","$when":"${guides}","title":"Guide du jour J","targetElements":["guide"]},
-    {"type":"Action.Submit","$when":"${slot.calendarCardId}","title":"Bloquer dans mon agenda","data":{"action":"preview_calendar_slot","draftId":"${slot.calendarCardId}"}},
-    {"type":"Action.Submit","$when":"${slot}","title":"Un autre horaire","data":{"action":"request_other_slot","ticketReference":"${reference}"}},
-    {"type":"Action.Submit","title":"Voir les étapes","data":{"action":"show_progress"}}
+  "actions": [
+    {
+      "type": "Action.ToggleVisibility",
+      "$when": "${guides}",
+      "title": "Guide du jour J",
+      "targetElements": [
+        "guide"
+      ]
+    },
+    {
+      "type": "Action.Submit",
+      "$when": "${slot.slotProposed}",
+      "title": "Ce créneau me convient",
+      "data": {
+        "action": "accept_handover_slot",
+        "slotStart": "${slot.slotStart}",
+        "ticketReference": "${reference}"
+      }
+    },
+    {
+      "type": "Action.Submit",
+      "$when": "${slot.slotProposed}",
+      "title": "Proposer un autre créneau",
+      "data": {
+        "action": "request_other_slot",
+        "ticketReference": "${reference}"
+      }
+    },
+    {
+      "type": "Action.Submit",
+      "$when": "${slot.calendarCardId}",
+      "title": "Bloquer dans mon agenda",
+      "data": {
+        "action": "preview_calendar_slot",
+        "draftId": "${slot.calendarCardId}"
+      }
+    },
+    {
+      "type": "Action.Submit",
+      "title": "Voir les étapes",
+      "data": {
+        "action": "show_progress"
+      }
+    }
   ]
 }

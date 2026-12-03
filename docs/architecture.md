@@ -129,7 +129,9 @@ permission applicative n'est demandée.
 
 1. « Où en est mon arrivée ? » → `GET /api/tickets` puis `GET /api/tickets/{id}` → avancement réel (`done/total`) et prochaine étape.
 2. « J'ai besoin de… » → `GET /api/categories` → **carte brouillon** → clic « Confirmer » → `POST /api/tickets` (clé d'idempotence) → référence affichée seulement si succès.
-3. Remise du PC → statut `handoverStatus` lu ; un créneau `proposed` est affiché comme **proposé**, jamais confirmé.
+3. Remise du PC → les RH proposent un créneau (`POST /api/tickets/{id}/handover`, statut `proposed`, affiché
+   comme **proposé**) ; seul le clic du nouvel arrivant (`POST .../handover/response`) ou les RH pour lui, accord
+   oral tracé, le font passer à `accepted` ; l'invitation Outlook n'est créée qu'ensuite.
 
 ## Streaming
 

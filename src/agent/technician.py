@@ -28,7 +28,8 @@ from .pilot_profiles import PilotProfiles
 from .storage import ConversationStore
 from .technician_procedures import PROCEDURES, SOURCE
 from .arrival_parser import ARRIVAL_INTENT, clean_arrival, long_date, match_person, parse_arrival
-from .timeline import DELAY_MARK, DELAY_REASONS, who
+from .timeline import (ACCOUNT_DAYS, AUTOMATION_MARK, DELAY_MARK, DELAY_REASONS, WATCH_DAYS, handover, handover_note,
+                       pc_ready, who)
 from .workiq_search import answer_card, consent_card, is_question, is_search, to_card_markdown
 from .workiq_scheduling import (PARIS, WorkIQConsentRequired, WorkIQPolicyDenied, WorkIQUncertain, WorkIQUnavailable,
                                 find_slots, outlook_compose_link, spread)
@@ -41,11 +42,14 @@ HOME = 'pilot_technician_home'
 # Réinitialisation de démo : jeton à usage unique, confirmé explicitement par le technicien.
 RESET, RESET_CONFIRM = 'pilot_technician_reset', 'pilot_technician_reset_confirm'
 RESET_TTL = 300
-# Planification Work IQ de la remise du PC : créneaux, aperçu de l'invitation, envoi.
+# Réunion de remise du PC (pilotée par les RH ; ici seulement en repli sans profil RH) : créneaux, proposition au
+# nouvel arrivant, puis invitation Outlook une fois le créneau accepté.
 PLAN, PLAN_PICK, PLAN_SEND = 'pilot_technician_plan', 'pilot_technician_plan_pick', 'pilot_technician_plan_send'
+INVITE = 'pilot_technician_invite'
 PLAN_TTL = 900
+INVITE_TTL = 30 * 86400
 PLAN_WORDS = re.compile(r'planifi|cr[ée]neau|rendez|\brdv\b|invitation|disponibilit|agenda|remise', re.I)
-PLAN_BUTTON = {'type': 'Action.Submit', 'title': '📅 Planifier la remise du PC (Work IQ)', 'data': {'action': PLAN}}
+PLAN_BUTTON = {'type': 'Action.Submit', 'title': '📅 Proposer la réunion de remise (Work IQ)', 'data': {'action': PLAN}}
 DELAY = 'pilot_technician_delay'
 HANDOVER_LOCATION = 'Support poste de travail · accueil (site fictif)'
 DAYS = ('lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.', 'dim.')
@@ -56,8 +60,20 @@ DOSSIER_WORDS = re.compile(r'dossier|camille', re.I)
 QUEUE_MAX = 10
 DASHBOARD_MAX = 5
 LABELS = dict(TASK_TEMPLATE)
-ARRIVAL = {'name': 'Camille (pilote fictif)', 'arrivalDate': '2026-12-01', 'arrivingUserId': OTHER_COLLABORATOR_ID}
 CASE_PATH = '/api/tickets/' + TICKET_ID
+
+
+def demo_arrival_date(today) -> Any:
+    """Arrivée de démonstration dans deux semaines (jour ouvré) : aucune échéance n'est encore dépassée."""
+    day = today + timedelta(days=WATCH_DAYS)
+    while day.weekday() >= 5:
+        day += timedelta(days=1)
+    return day
+
+
+def demo_arrival(today) -> dict[str, Any]:
+    return {'name': 'Camille (pilote fictif)', 'arrivalDate': demo_arrival_date(today).isoformat(),
+            'arrivingUserId': OTHER_COLLABORATOR_ID}
 SIMULATE = 'install'
 FREE_INPUTS = ('delay_reason', 'note')
 # Profil fictif : noms génériques, versions inventées. Rien n'est installé.
@@ -96,18 +112,27 @@ def install_card(lines: list[str]) -> dict[str, Any]:
 class TechnicianDesk:
     # Paramètres d'espace : le bureau RH en hérite avec ses propres actions et libellés.
     ACTION, HOME, QUEUE, DOSSIER = ACTION, HOME, QUEUE, DOSSIER
-    PLAN, PLAN_PICK, PLAN_SEND = PLAN, PLAN_PICK, PLAN_SEND
-    PLAN_TITLE, PLAN_WHAT, PLAN_KEY = '📅 Planifier la remise du PC', 'la remise du PC', 'handover'
+    PLAN, PLAN_PICK, PLAN_SEND, INVITE = PLAN, PLAN_PICK, PLAN_SEND, INVITE
+    PLAN_TITLE, PLAN_WHAT, PLAN_KEY = '📅 Proposer la réunion de remise du PC', 'la réunion de remise du PC', 'handover'
     LOCATION = HANDOVER_LOCATION
-    PLAN_NOTE = ('L’envoi crée l’événement dans votre agenda via Work IQ ; Outlook envoie l’invitation à Camille. '
-                 'Le créneau est aussi proposé dans le dossier, et Camille est notifiée dans Teams.')
-    RECORDED = 'Créneau proposé dans le dossier ; Camille est notifiée dans Teams.'
+    PLAN_NOTE = ('L’envoi propose ce créneau à Camille dans sa conversation Teams (lisible sur mobile ou web : elle '
+                 'n’a pas encore son poste). Rien n’est réservé : l’invitation Outlook n’est créée qu’après son accord.')
     SEARCH, SPACE = 'pilot_technician_search', 'Espace technicien'
     EVENT_SEND = 'pilot_technician_workiq_event'
 
     @property
     def owner(self) -> str:
         return self.profiles.technician
+
+    @property
+    def plans_handover(self) -> bool:
+        """La réunion de remise est proposée par les RH ; le technicien ne la propose qu'en repli, sans profil RH."""
+        return not self.profiles.hr
+
+    def _client(self) -> httpx.AsyncClient:
+        """Client du ticketing au nom du titulaire de l'espace (routines, notifications)."""
+        return httpx.AsyncClient(base_url=self.base_url, transport=self.transport, trust_env=False,
+                                 headers={'X-User-Object-Id': self.owner}, timeout=8)
 
     def __init__(self, profiles: PilotProfiles, base_url: str, cards: ConversationStore, *, transport=None):
         if not is_local_api(base_url):
@@ -174,7 +199,7 @@ class TechnicianDesk:
     async def _offer(self, title: str, caption: str, command: dict[str, Any], body: list[dict[str, Any]] | None = None,
                      simulate: bool = False, extra: list[dict[str, Any]] | None = None) -> Reply:
         # Emplacements bornés : FoundryStorage crée un store par clé SDK.
-        slot = {'declare': '0', 'arrival': '2', 'delay': '3', 'follow': '3'}.get(command['op'], '1')
+        slot = {'declare': '0', 'confirm_for': '0', 'arrival': '2', 'delay': '3', 'follow': '3'}.get(command['op'], '1')
         key = self._card_key(slot)
         previous = await self.cards.get(key) or {}
         if previous.get('command') == command and previous.get('expires', 0) > time.time():
@@ -219,6 +244,10 @@ class TechnicianDesk:
                      isSubtle=True, spacing='None'),
                 {'type': 'FactSet', 'facts': facts},
                 text(f"Étape en cours : {LABELS[task['key']]}", weight='Bolder', separator=True),
+                *([text(f"Réunion de remise : {handover_note(detail)}.", color='Good')]
+                  if task['key'] == 'pc_handover' else []),
+                *([text('Signée par le nouvel arrivant pendant la remise, sur son poste : vous attestez la signature.')]
+                  if task['key'] == 'charter' else []),
                 text(f'🎯 {procedure.objective}'),
                 text('Procédure (à réaliser hors assistant)', weight='Bolder'),
                 text('\n'.join(f'{i}. {step}' for i, step in enumerate(procedure.steps, 1)), spacing='None'),
@@ -260,25 +289,87 @@ class TechnicianDesk:
 
     async def _screen(self, detail, missing: list[str] | None = None) -> Reply:
         if detail is None:
-            return await self._offer('Espace technicien · Arrivée fictive de Camille le 1er décembre 2026. '
-                                     'Aucun dossier déclaré.', 'Déclarer cette arrivée', {'op': 'declare'})
+            arrival = long_date(demo_arrival_date(datetime.now(PARIS).date()).isoformat())
+            if not self.plans_handover:
+                return Reply(f'Espace technicien · L’arrivée de Camille n’est pas encore déclarée : les RH la déclarent '
+                             'dans leur espace, et vous êtes prévenu dès que le ticket est créé dans l’ITSM.')
+            return await self._offer(f'Espace technicien · Arrivée fictive de Camille le {arrival}. Aucun dossier '
+                                     'déclaré (repli sans profil RH).', 'Déclarer cette arrivée', {'op': 'declare'})
         ticket = detail['ticket']
         name, reference, _ = self._who(detail)
         title = f"Espace technicien · {name} · {reference} : {ticket['done']}/{ticket['total']} étapes réalisées."
-        task = next((t for t in detail['tasks'] if t['status'] == 'todo'), None)
+        task = next((t for t in sorted(detail['tasks'], key=lambda t: t.get('position') or 0)
+                     if t['status'] == 'todo'), None)
         if task is None:
             return Reply(title + ' Dossier complet. Écrivez « accueil » pour le tableau de bord ou « tickets » '
                                  'pour la file support.')
         label = LABELS[task['key']]
-        command = {'op': 'complete', 'ticket': ticket['id'], 'task': task['id'], 'key': task['key'],
-                   'version': task['version']}
-        # La planification Work IQ invite Camille (compte Teams du pilote) : les arrivées fictives n'en ont pas.
         delay = {'type': 'Action.Submit', 'title': '⚠️ Signaler un retard',
                  'data': {'action': DELAY, 'ticketId': ticket['id']}}
+        if task['key'] == 'account':
+            # Compte créé par l'automatisation de l'annuaire à J-7 : rien à valider à la main.
+            due = self._due(detail, ACCOUNT_DAYS)
+            command = {'op': 'automate', 'ticket': ticket['id'], 'task': task['id'], 'key': 'account',
+                       'version': task['version']}
+            return await self._offer(
+                title + f' « {label} » : automatisation de l’annuaire à J-{ACCOUNT_DAYS}'
+                + (f' ({due})' if due else '') + ', rien à faire de votre côté.',
+                f'🤖 Simuler l’automatisation J-{ACCOUNT_DAYS} (démo)', command,
+                self._automation_body(detail, due), extra=[delay])
+        slot = handover(detail)
+        # Seul le dossier pilote a un nouvel arrivant avec Teams pour accepter le créneau ; les autres arrivées
+        # se remettent comme avant, sur attestation du technicien.
+        if task['key'] == 'pc_handover' and ticket['id'] == TICKET_ID and slot['status'] != 'accepted':
+            # La réunion de remise est organisée par les RH et acceptée par le nouvel arrivant avant la remise.
+            extra = [delay]
+            if self.plans_handover and ticket['id'] == TICKET_ID:
+                extra.insert(0, self.plan_button())
+            return self._wait_screen(detail, task, title, extra)
+        command = {'op': 'complete', 'ticket': ticket['id'], 'task': task['id'], 'key': task['key'],
+                   'version': task['version']}
+        invite = self.invite_button(detail) if self.plans_handover and task['key'] == 'pc_handover' else None
         return await self._offer(title + f' Validez « {label} » après la procédure et ses contrôles.',
                                  f'Valider : {label}', command, self._procedure_body(detail, task, missing or []),
-                                 simulate=task['key'] == 'software',
-                                 extra=[delay] + ([self.plan_button()] if ticket['id'] == TICKET_ID else []))
+                                 simulate=task['key'] == 'software', extra=[delay] + ([invite] if invite else []))
+
+    @staticmethod
+    def _due(detail, days: int) -> str:
+        arrival = (detail.get('onboarding') or {}).get('arrivalDate') or detail['ticket'].get('arrivalDate')
+        if not arrival:
+            return ''
+        day = datetime.fromisoformat(arrival[:10]).date() - timedelta(days=days)
+        return f'{day:%d/%m}'
+
+    def _automation_body(self, detail, due: str) -> list[dict[str, Any]]:
+        name, reference, arrival = self._who(detail)
+        ticket = detail['ticket']
+        text = lambda value, **extra: {'type': 'TextBlock', 'text': value, 'wrap': True, **extra}
+        return [text(f'Espace technicien · {name} · {reference}', weight='Bolder', size='Medium'),
+                text(f"{ticket['done']}/{ticket['total']} étapes réalisées · arrivée prévue le {arrival}",
+                     isSubtle=True, spacing='None'),
+                text('Étape en cours : Création du compte', weight='Bolder', separator=True),
+                text(f'Responsable : automatisation de l’annuaire, déclenchée à J-{ACCOUNT_DAYS}'
+                     + (f' (le {due})' if due else '') + ' à partir de la date d’arrivée saisie par les RH.'),
+                text('Rien à valider de votre côté : l’étape se coche toute seule et vous êtes prévenu. La '
+                     'préparation du matériel commence ensuite.'),
+                text('Démo : la routine simule l’automatisation quand J-7 est atteint ; le bouton ci-dessous la '
+                     'déclenche sans attendre. Aucun compte réel n’est créé.', isSubtle=True, size='Small')]
+
+    def _wait_screen(self, detail, task, title: str, extra: list[dict[str, Any]]) -> Reply:
+        name, reference, arrival = self._who(detail)
+        text = lambda value, **extra_: {'type': 'TextBlock', 'text': value, 'wrap': True, **extra_}
+        state = handover_note(detail)
+        body = [text(f'Espace technicien · {name} · {reference}', weight='Bolder', size='Medium'),
+                text(f"{detail['ticket']['done']}/{detail['ticket']['total']} étapes réalisées · arrivée prévue le "
+                     f'{arrival}', isSubtle=True, spacing='None'),
+                text(f"Étape en cours : {LABELS[task['key']]}", weight='Bolder', separator=True),
+                text(f'Réunion de remise : {state}.'),
+                text('Les RH proposent le créneau (vous êtes invité) et le nouvel arrivant l’accepte dans sa '
+                     'conversation Teams. La validation de la remise s’ouvre ici une fois le rendez-vous confirmé.',
+                     isSubtle=True, size='Small')]
+        actions = extra + self._nav()
+        return Reply(title + f' Remise du PC : {state}.', [{'type': 'AdaptiveCard', 'version': '1.4', 'body': body,
+                                                           'actions': actions}])
 
     async def _search(self, question: str) -> Reply:
         """Question libre → Work IQ (SharePoint, fichiers, messages) avec les droits délégués de la personne."""
@@ -415,22 +506,104 @@ class TechnicianDesk:
         reply.text = f"Arrivée déclarée : {created['reference']}. {reply.text}"
         return reply
 
+    async def _run_automation(self, http: httpx.AsyncClient, case_id: str, task_id: str, version: int):
+        """Automatisation de l'annuaire (simulée) : coche « Création du compte » et le trace dans le dossier."""
+        (await http.patch(f'/api/tickets/{case_id}/tasks/{task_id}',
+                          json={'expectedVersion': version, 'done': True})).raise_for_status()
+        (await http.post(f'/api/tickets/{case_id}/comments', params={'support': 'true'}, json={
+            'body': f'{AUTOMATION_MARK} (J-{ACCOUNT_DAYS}, simulation de démo : aucun compte réel).',
+            'internal': False})).raise_for_status()
+        detail = await self._detail(http, case_id)
+        task = next((t for t in (detail or {}).get('tasks') or [] if t['id'] == task_id), None)
+        if task is None or task['status'] != 'done':
+            raise ValueError('Automatisation non vérifiable.')
+        name, reference, _ = self._who(detail)
+        self._changed = True
+        self._events.append({'kind': 'step', 'ticket': case_id, 'label': LABELS['account'], 'key': 'account',
+                             'by': 'automation', 'reference': reference, 'name': name})
+        return detail
+
+    async def automation_sweep(self, send=None) -> dict[str, int]:
+        """Routine : à J-7, l'automatisation de l'annuaire crée le compte (simulée sur le bouchon)."""
+        stats = {'checked': 0, 'automated': 0}
+        today = datetime.now(PARIS).date()
+        alerts: list[dict[str, Any]] = []
+        async with self._lock:
+            self._changed, self._events = False, []
+            try:
+                await self._automate_due(today, stats, alerts)
+            except Exception as exc:  # noqa: BLE001 — la routine continue (point au nouvel arrivant, alertes RH)
+                stats['errors'] = 1
+                logger.warning('account_automation_unavailable: %s: %s', type(exc).__name__, str(exc)[:200])
+            changed, events = self._changed, self._events
+        await self._fire(changed, events)
+        for item in alerts if send is not None else []:
+            try:
+                await self.alert(item, send)
+            except Exception as exc:  # noqa: BLE001 — une notification ratée ne bloque pas la routine
+                logger.warning('automation_alert_failed: %s', type(exc).__name__)
+        return stats
+
+    async def _automate_due(self, today, stats: dict[str, int], alerts: list[dict[str, Any]]) -> None:
+        async with self._client() as http:
+            me = (await http.get('/api/me')).raise_for_status().json()
+            http.headers['X-CSRF-TOKEN'] = me['csrfToken']
+            rows = (await http.get('/api/tickets', params={'support': 'true'})).raise_for_status().json()
+            for row in rows:
+                if row.get('kind') != 'onboarding' or row.get('status') in ('resolved', 'closed'):
+                    continue
+                arrival = row.get('arrivalDate')
+                if not arrival or today < datetime.fromisoformat(arrival[:10]).date() - timedelta(days=ACCOUNT_DAYS):
+                    continue
+                stats['checked'] += 1
+                detail = await self._detail(http, row['id'])
+                task = next((t for t in (detail or {}).get('tasks') or []
+                             if t['key'] == 'account' and t['status'] != 'done'), None)
+                if task is None:
+                    continue
+                try:
+                    detail = await self._run_automation(http, row['id'], task['id'], task['version'])
+                except httpx.HTTPStatusError as exc:
+                    logger.warning('account_automation_failed_%s', exc.response.status_code)
+                    continue
+                stats['automated'] += 1
+                name, reference, _ = self._who(detail)
+                alerts.append({'kind': 'account', 'ticket': row['id'], 'reference': reference, 'name': name})
+
     async def alert(self, event: dict[str, Any], send) -> None:
-        """Notification proactive au technicien : arrivée déclarée ou relance par les RH, nouvelle demande."""
+        """Notification proactive au technicien : arrivée déclarée, relance ou réunion de remise (RH), compte créé
+        par l'automatisation, réponse du nouvel arrivant au créneau, nouvelle demande."""
         kind, ticket_id = event.get('kind'), event.get('ticket')
-        if kind not in ('arrival', 'follow', 'request') or not isinstance(ticket_id, str):
+        if kind not in ('arrival', 'follow', 'request', 'account', 'handover', 'handover_answer') or not isinstance(
+                ticket_id, str):
             return
+        if kind == 'handover' and event.get('by') != 'hr':
+            return  # Proposition faite depuis cet espace (repli) : rien à se notifier.
         text = lambda value, **extra: {'type': 'TextBlock', 'text': value, 'wrap': True, **extra}
+        reference, name = event.get('reference', ''), event.get('name') or 'le nouvel arrivant'
         if kind == 'request':
-            lead = f"🆕 Nouvelle demande {event.get('reference', '')} de {event.get('who') or 'un collaborateur'} : " \
+            lead = f"🆕 Nouvelle demande {reference} de {event.get('who') or 'un collaborateur'} : " \
                    f"{event.get('title', '')}"
             open_action = {'type': 'Action.Submit', 'title': 'Voir la demande',
                            'data': {'action': OPEN, 'ticketId': ticket_id}}
         else:
-            lead = (f"📥 Nouvelle arrivée déclarée par les RH : {event.get('name', '')}, le {event.get('date', '')} "
-                    f"({event.get('reference', '')}). Les étapes vous attendent." if kind == 'arrival' else
-                    f"📣 Relance RH sur {event.get('reference', '')} ({event.get('name', '')}) : "
-                    f"{event.get('note') or 'merci de faire le point sur les étapes en retard.'}")
+            lead = {
+                'arrival': f"📥 Nouvelle arrivée déclarée par les RH : {event.get('name', '')}, le "
+                           f"{event.get('date', '')} (ticket {reference} créé dans l’ITSM). Le compte sera créé par "
+                           f"l’automatisation à J-{ACCOUNT_DAYS} ; le matériel et les logiciels vous attendent ensuite.",
+                'follow': f"📣 Relance RH sur {reference} ({name}) : "
+                          f"{event.get('note') or 'merci de faire le point sur les étapes en retard.'}",
+                'account': f"🤖 Compte de {name} créé par l’automatisation de l’annuaire (J-{ACCOUNT_DAYS}, "
+                           f"{reference}) : la préparation du matériel peut commencer.",
+                'handover': f"📅 Les RH proposent la réunion de remise du PC à {name} : {event.get('label', '')} "
+                            f"({reference}). Vous y êtes invité ; en attente de la réponse de {name}.",
+                'handover_answer': (
+                    f"✅ Rendez-vous de remise confirmé : {event.get('label', '')} ({reference}, "
+                    + ('accord transmis par les RH' if event.get('by') == 'hr' else f'accepté par {name}')
+                    + '). Préparez le poste pour la remise.') if event.get('accepted') else (
+                    f"🔁 {name} demande un autre créneau de remise ({reference})"
+                    + (f" : {event['note']}" if event.get('note') else '') + '. Les RH en proposent un nouveau.'),
+            }[kind]
             open_action = {'type': 'Action.Submit', 'title': 'Ouvrir le dossier',
                            'data': {'action': DOSSIER, 'ticketId': ticket_id}}
         await send(self.owner, Reply(lead, [{'type': 'AdaptiveCard', 'version': '1.4', 'body': [
@@ -582,8 +755,8 @@ class TechnicianDesk:
                                             '▶ actif' if r['id'] == active.get('ticketId') else None)))
             body.append(row(f"**{r['reference']}** · {r['title']}", meta, {'action': DOSSIER, 'ticketId': r['id']}))
         if detail is None:
-            body.append(text('Arrivée fictive de Camille le 1er décembre 2026 : aucun dossier déclaré.',
-                             color='Attention'))
+            body.append(text('Arrivée de Camille : pas encore déclarée par les RH.' if not self.plans_handover else
+                             'Arrivée fictive de Camille : aucun dossier déclaré.', color='Attention'))
         body.append(text('Demandes ouvertes', weight='Bolder', separator=True))
         for r in requests[:DASHBOARD_MAX]:
             meta = ' · '.join(filter(None, (r.get('category'), r.get('requester'), ticket_status_label(r.get('status')),
@@ -596,13 +769,15 @@ class TechnicianDesk:
         body.append(text('🔎 Posez une question (procédure, document SharePoint, échange récent…) : Work IQ cherche '
                          'dans Microsoft 365 avec vos droits.', isSubtle=True, size='Small', separator=True))
         actions = [{'type': 'Action.Submit', 'title': 'Voir la file support', 'data': {'action': QUEUE}},
-                   *([self.plan_button()] if detail is not None else []),
+                   *([{'type': 'Action.Submit', 'title': 'Ouvrir le dossier de Camille', 'data': {'action': DOSSIER,
+                                                                                                'ticketId': TICKET_ID}}]
+                     if detail is not None else []),
                    {'type': 'Action.Submit', 'title': 'Réinitialiser la démo', 'data': {'action': RESET}}]
         summary = (f'Tableau de bord : {len(arrivals)} dossier(s) d’arrivée en cours, {len(requests)} demande(s) '
                    f'ouverte(s). Choisissez un dossier pour travailler dessus.')
         cards = [{'type': 'AdaptiveCard', 'version': '1.4', 'body': body, 'actions': actions}]
-        if detail is None:
-            # Seule action possible sur l'arrivée de Camille tant qu'elle n'est pas déclarée.
+        if detail is None and self.plans_handover:
+            # Repli sans profil RH : seule action possible sur l'arrivée de Camille tant qu'elle n'est pas déclarée.
             cards += (await self._screen(None)).cards
         return Reply(f'{lead} {summary}'.strip(), cards)
 
@@ -643,38 +818,60 @@ class TechnicianDesk:
 
     @staticmethod
     def _invitation(detail, organizer: str) -> dict[str, Any]:
+        """Contenu de la réunion de remise : accueil RH, remise du PC par le technicien, charte signée sur place."""
         ticket = detail['ticket']
         pending = {t['key'] for t in detail['tasks'] if t['status'] != 'done'}
         prepare = ['Pièce d’identité (contrôle à la remise).',
-                   'Smartphone pour l’enrôlement MFA, réalisé sur place avec le support.',
+                   'Smartphone pour l’enrôlement MFA, réalisé sur place avec le technicien.',
                    'Aucun mot de passe n’est envoyé par courriel ou par chat : les identifiants provisoires sont '
                    'remis en main propre.']
-        if 'charter' in pending:
-            prepare.insert(0, 'Signer la charte informatique avant le rendez-vous (lien dans l’assistant Teams).')
-        steps = ['Vérification d’identité, remise du PC et du chargeur.',
-                 'Première connexion et changement du mot de passe provisoire.',
-                 'Enrôlement MFA et test de connexion.',
+        steps = ['Accueil par les RH et présentation des premiers jours.',
+                 'Remise du PC et du chargeur par le technicien, vérification d’identité.',
+                 'Première connexion, changement du mot de passe provisoire et enrôlement MFA.',
+                 'Signature de la charte informatique, sur le poste remis.',
                  'Vérification de Teams, Outlook et du portail d’assistance.']
-        remaining = [LABELS[k] for k, _ in TASK_TEMPLATE if k in pending and k != 'pc_handover']
-        subject = f'Remise du PC · Camille · {REFERENCE}'
+        remaining = [LABELS[k] for k, _ in TASK_TEMPLATE if k in pending and k not in ('pc_handover', 'charter')]
+        subject = f'Remise du PC et accueil · Camille · {REFERENCE}'
         items = lambda rows: ''.join(f'<li>{r}</li>' for r in rows)
-        html = (f'<p>Bonjour Camille,</p><p>Ce rendez-vous de 30 minutes finalise votre arrivée '
-                f'(dossier <b>{REFERENCE}</b>, {ticket["done"]}/{ticket["total"]} étapes réalisées).</p>'
-                f'<p><b>À préparer</b></p><ul>{items(prepare)}</ul><p><b>Déroulé</b></p><ul>{items(steps)}</ul>'
+        html = (f'<p>Bonjour Camille,</p><p>Vous avez accepté ce créneau dans l’assistant Teams. Ce rendez-vous de '
+                f'30 minutes lance votre arrivée (dossier <b>{REFERENCE}</b>, {ticket["done"]}/{ticket["total"]} '
+                f'étapes réalisées).</p><p><b>À apporter</b></p><ul>{items(prepare)}</ul><p><b>Déroulé</b></p>'
+                f'<ul>{items(steps)}</ul>'
                 + (f'<p><b>Étapes encore ouvertes côté support</b> : {", ".join(remaining)}.</p>' if remaining else '')
-                + f'<p>Lieu : {HANDOVER_LOCATION}.<br/>Organisateur : {organizer or "support poste de travail"}.</p>'
-                '<p><i>Invitation préparée par l’assistant Teams d’onboarding (POC, données fictives).</i></p>')
-        plain = (f'Dossier {REFERENCE} ({ticket["done"]}/{ticket["total"]} étapes). À préparer : '
+                + f'<p>Organisation : {organizer or "ressources humaines"} ; remise du PC par le support poste de '
+                  'travail.</p><p><i>Invitation préparée par l’assistant Teams d’onboarding (POC, données '
+                  'fictives).</i></p>')
+        plain = (f'Dossier {REFERENCE} ({ticket["done"]}/{ticket["total"]} étapes). À apporter : '
                  + ' '.join(prepare) + ' Déroulé : ' + ' '.join(steps))
         return {'subject': subject, 'html': html, 'plain': plain, 'prepare': prepare, 'steps': steps,
                 'remaining': remaining}
 
+    def _plan_others(self) -> tuple[str, ...]:
+        """Autres participants dont l'agenda est consulté (le technicien, quand les RH organisent)."""
+        return ()
+
+    async def _after_plan(self, http: httpx.AsyncClient, lead: str) -> Reply:
+        return await self._dashboard(http, lead)
+
+    def invite_button(self, detail) -> dict[str, Any] | None:
+        """« Envoyer l'invitation Outlook » : seulement pour un créneau accepté par le nouvel arrivant."""
+        slot = handover(detail)
+        if slot['status'] != 'accepted' or detail['ticket']['id'] != TICKET_ID:
+            return None
+        return {'type': 'Action.Submit', 'title': '📨 Envoyer l’invitation Outlook (Work IQ)',
+                'data': {'action': self.INVITE, 'start': slot['start'].isoformat()}}
+
     async def _plan(self, http: httpx.AsyncClient, identity: UserIdentity) -> Reply:
         detail = await self._detail(http)
         if detail is None:
-            return await self._dashboard(http, f'Déclarez d’abord l’arrivée de Camille pour planifier {self.PLAN_WHAT}.')
+            return await self._after_plan(http, f'Déclarez d’abord l’arrivée de Camille pour proposer {self.PLAN_WHAT}.')
+        if not pc_ready(detail):
+            return await self._after_plan(http, f'Le PC de Camille n’est pas encore prêt (matériel et logiciels, '
+                                                f'préparés par le technicien) : {self.PLAN_WHAT} se propose ensuite.')
+        if handover(detail)['status'] == 'accepted':
+            return await self._after_plan(http, 'Le rendez-vous de remise est déjà confirmé par Camille.')
         arrival = datetime.fromisoformat((detail.get('onboarding') or {}).get('arrivalDate')
-                                         or detail['ticket'].get('arrivalDate') or ARRIVAL['arrivalDate']).date()
+                                         or detail['ticket'].get('arrivalDate')).date()
         today = datetime.now(PARIS).date()
         first = max(arrival, today)
         days = [d for d in (first + timedelta(days=i) for i in range(7)) if d.weekday() < 5][:3]
@@ -682,17 +879,19 @@ class TechnicianDesk:
         end = datetime.combine(days[-1], datetime.max.time().replace(microsecond=0), PARIS)
         now = datetime.now(timezone.utc) + timedelta(hours=1)
         found, note, guest = None, '', ('Camille', '')
+        others = self._plan_others()
         if self.scheduler is not None:
             try:
-                found = await self.scheduler.availability(identity.object_id, self.profiles.newcomer, start, end)
+                found = await self.scheduler.availability(identity.object_id, self.profiles.newcomer, start, end,
+                                                          **({'others': others} if others else {}))
                 guest = (found.guest_name or 'Camille', found.guest_mail)
             except WorkIQConsentRequired as exc:
                 text = lambda value, **extra: {'type': 'TextBlock', 'text': value, 'wrap': True, **extra}
-                return Reply('Autorisez une fois l’accès Work IQ à votre agenda, puis relancez la planification.', [{
+                return Reply('Autorisez une fois l’accès Work IQ à votre agenda, puis relancez la proposition.', [{
                     'type': 'AdaptiveCard', 'version': '1.4', 'body': [
                         text('🔐 Autoriser Work IQ (une seule fois)', weight='Bolder', size='Medium'),
-                        text('Pour lire vos disponibilités et envoyer l’invitation en votre nom, connectez une fois '
-                             'Work IQ à votre compte (droits délégués, jamais applicatifs).'),
+                        text('Pour lire les disponibilités et, après l’accord de Camille, envoyer l’invitation en votre '
+                             'nom, connectez une fois Work IQ à votre compte (droits délégués, jamais applicatifs).'),
                         text('Connectez-vous avec votre compte professionnel, fermez l’onglet, puis cliquez '
                              '« Réessayer ».', isSubtle=True, size='Small')], 'actions': [
                         {'type': 'Action.OpenUrl', 'title': 'Autoriser Work IQ', 'url': exc.url},
@@ -710,17 +909,18 @@ class TechnicianDesk:
         common = spread(found.suggested, not_before=now) if found and found.suggested else []
         slots = common or find_slots(days, found.busy if found else [], not_before=now)
         if not slots:
-            return await self._dashboard(http, 'Aucun créneau libre trouvé sur les trois prochains jours ouvrés.')
+            return await self._after_plan(http, 'Aucun créneau libre trouvé sur les trois premiers jours ouvrés.')
         token = secrets.token_hex(16)
         await self.cards.set(self._card_key('plan'), {
             'token': token, 'expires': time.time() + PLAN_TTL, 'guest': list(guest),
+            'others': [list(o) for o in (found.others if found else [])],
             'organizer': found.me_name if found else '', 'workiq': found is not None,
             'endpoint': found.endpoint if found else '',
             'slots': [[s.isoformat(), e.isoformat()] for s, e in slots]})
         text = lambda value, **extra: {'type': 'TextBlock', 'text': value, 'wrap': True, **extra}
         ticket = detail['ticket']
         body = [text(self.PLAN_TITLE, weight='Bolder', size='Medium'),
-                text(f"Camille · {REFERENCE} · {ticket['done']}/{ticket['total']} étapes · arrivée le "
+                text(f"Camille · {REFERENCE} · {ticket['done']}/{ticket['total']} étapes · PC prêt · arrivée le "
                      f"{self._slot_label(*(datetime.combine(arrival, datetime.min.time(), PARIS),) * 2).split(' · ')[0]}",
                      isSubtle=True, spacing='None')]
         if found:
@@ -728,20 +928,20 @@ class TechnicianDesk:
             body.append(text(f"🔎 Disponibilités lues via **Work IQ** dans {', '.join(found.sources)} "
                              f"({busy} occupation(s) écartée(s)), avec vos droits Microsoft 365.", color='Good'))
             if common:
-                body.append(text('🤝 Créneaux communs : Outlook (FindMeetingTimes) confirme que vous et Camille êtes '
-                                 'libres.', color='Good', spacing='None'))
+                body.append(text('🤝 Créneaux communs : Outlook (FindMeetingTimes) indique que tous les participants '
+                                 'sont libres.', color='Good', spacing='None'))
             if not found.guest_calendar_read:
-                body.append(text('L’agenda de Camille n’est pas partagé avec vous : elle confirmera en répondant '
-                                 'à l’invitation.', isSubtle=True, size='Small'))
+                body.append(text('L’agenda de Camille n’est pas partagé avec vous : elle répondra à la proposition '
+                                 'dans sa conversation Teams.', isSubtle=True, size='Small'))
         if note:
             body.append(text(note, color='Warning'))
-        body.append(text('Créneaux libres proposés (30 min, heures ouvrées, pause déjeuner exclue) :',
-                         weight='Bolder', separator=True))
+        body.append(text('Créneaux libres (30 min, heures ouvrées, pause déjeuner exclue), le jour de l’arrivée en '
+                         'priorité :', weight='Bolder', separator=True))
         actions = [{'type': 'Action.Submit', 'title': self._slot_label(s, e),
                     'data': {'action': self.PLAN_PICK, 'token': token, 'slot': i}} for i, (s, e) in enumerate(slots)]
         actions.append({'type': 'Action.Submit', 'title': 'Accueil', 'data': {'action': self.HOME}})
         lead = (f"{len(slots)} créneau(x) libre(s) pour {self.PLAN_WHAT} de Camille"
-                + (' (agenda lu via Work IQ).' if found else '.'))
+                + (' (agendas lus via Work IQ).' if found else '.'))
         return Reply(lead, [{'type': 'AdaptiveCard', 'version': '1.4', 'body': body, 'actions': actions}])
 
     async def _plan_record(self, token, index) -> dict[str, Any] | None:
@@ -752,107 +952,146 @@ class TechnicianDesk:
             return None
         return record
 
+    @staticmethod
+    def _participants(record: dict[str, Any]) -> str:
+        guest_name, guest_mail = record.get('guest') or ('Camille', '')
+        people = [f'{guest_name}' + (f' <{guest_mail}>' if guest_mail else '')]
+        people += [f'{name or "technicien"} <{mail}>' for name, mail in record.get('others') or []]
+        return 'Vous (organisateur) · ' + ' · '.join(people)
+
     async def _plan_pick(self, http: httpx.AsyncClient, token, index) -> Reply:
         record = await self._plan_record(token, index)
         if record is None:
-            return Reply('Carte de planification expirée ou déjà utilisée. Relancez la planification.')
+            return Reply('Carte de proposition expirée ou déjà utilisée. Relancez la proposition.')
         detail = await self._detail(http)
         if detail is None:
             return Reply('Dossier introuvable. Rien n’a été envoyé.')
         start, end = (datetime.fromisoformat(v) for v in record['slots'][index])
         invite = self._invitation(detail, record.get('organizer', ''))
-        guest_name, guest_mail = record.get('guest') or ('Camille', '')
         text = lambda value, **extra: {'type': 'TextBlock', 'text': value, 'wrap': True, **extra}
         bullets = lambda rows: '\n'.join(f'- {r}' for r in rows)
-        body = [text('Aperçu de l’invitation', weight='Bolder', size='Medium'),
+        body = [text('Aperçu de la proposition à Camille', weight='Bolder', size='Medium'),
                 {'type': 'FactSet', 'facts': [
-                    {'title': 'Objet', 'value': invite['subject']},
+                    {'title': 'Réunion', 'value': invite['subject']},
                     {'title': 'Créneau', 'value': self._slot_label(start, end)},
-                    {'title': 'Participants', 'value': f"Vous (organisateur) · {guest_name}"
-                                                       + (f' <{guest_mail}>' if guest_mail else '')},
+                    {'title': 'Participants', 'value': self._participants(record)
+                     + ('' if record.get('others') else ' · technicien (prévenu dans Teams)')},
                     {'title': 'Lieu', 'value': self.LOCATION},
                     {'title': 'Ticket', 'value': f"{REFERENCE} · {detail['ticket']['done']}/"
                                                  f"{detail['ticket']['total']} étapes"}]},
-                text('À préparer par Camille', weight='Bolder'), text(bullets(invite['prepare']), spacing='None'),
+                text('À apporter par Camille', weight='Bolder'), text(bullets(invite['prepare']), spacing='None'),
                 text('Déroulé', weight='Bolder'), text(bullets(invite['steps']), spacing='None')]
         if invite['remaining']:
             body.append(text('Étapes encore ouvertes : ' + ', '.join(invite['remaining']) + '.', color='Warning'))
         body.append(text(self.PLAN_NOTE, isSubtle=True, size='Small'))
-        return Reply(f"Aperçu de l’invitation « {invite['subject']} » pour le {self._slot_label(start, end)}.",
+        return Reply(f"Aperçu de la proposition à Camille pour le {self._slot_label(start, end)}.",
                      [{'type': 'AdaptiveCard', 'version': '1.4', 'body': body, 'actions': [
-                         {'type': 'Action.Submit', 'title': 'Envoyer l’invitation',
+                         {'type': 'Action.Submit', 'title': 'Envoyer la proposition à Camille',
                           'data': {'action': self.PLAN_SEND, 'token': token, 'slot': index}},
                          {'type': 'Action.Submit', 'title': 'Autres créneaux', 'data': {'action': self.PLAN}},
                          {'type': 'Action.Submit', 'title': 'Accueil', 'data': {'action': self.HOME}}]}])
 
     async def _record_slot(self, http: httpx.AsyncClient, me: dict[str, Any], detail, start: datetime,
                            end: datetime) -> None:
-        """Trace le créneau dans le ticketing avant l'invitation (technicien : proposition de remise)."""
+        """Trace la proposition dans le ticketing : un créneau proposé, jamais une réservation."""
         http.headers['X-CSRF-TOKEN'] = me['csrfToken']
-        (await http.post(f'{CASE_PATH}/handover', json={
+        params = {'support': 'true'} if me.get('canSupport') else None
+        (await http.post(f'{CASE_PATH}/handover', params=params, json={
             'expectedVersion': detail['onboarding']['version'],
             'startAt': start.astimezone(timezone.utc).isoformat(),
             'endAt': end.astimezone(timezone.utc).isoformat()})).raise_for_status()
         self._changed = True
-        self._events.append({'kind': 'handover', 'ticket': TICKET_ID, 'label': self._slot_label(start, end)})
+        self._events.append({'kind': 'handover', 'ticket': TICKET_ID, 'reference': REFERENCE, 'name': 'Camille',
+                             'label': self._slot_label(start, end), 'by': 'support' if me.get('canSupport') else 'hr'})
 
     async def _plan_send(self, http: httpx.AsyncClient, me: dict[str, Any], identity: UserIdentity, token,
                          index) -> Reply:
         record = await self._plan_record(token, index)
         if record is None:
-            return Reply('Carte de planification expirée ou déjà utilisée. Rien n’a été envoyé.')
-        # Usage unique : un double clic ne crée pas deux invitations.
+            return Reply('Carte de proposition expirée ou déjà utilisée. Rien n’a été envoyé.')
+        # Usage unique : un double clic ne crée pas deux propositions.
         await self.cards.delete(self._card_key('plan'))
         detail = await self._detail(http)
         if detail is None or not isinstance(detail.get('onboarding'), dict):
             return Reply('Dossier introuvable. Rien n’a été envoyé.')
+        if handover(detail)['status'] == 'accepted':
+            return Reply('Le rendez-vous de remise est déjà confirmé par Camille : aucune nouvelle proposition.')
         start, end = (datetime.fromisoformat(v) for v in record['slots'][index])
         await self._record_slot(http, me, detail, start, end)
-        invite = self._invitation(detail, record.get('organizer', ''))
-        guest_name, guest_mail = record.get('guest') or ('Camille', '')
+        # Conservé pour l'invitation Outlook, envoyée seulement après l'accord de Camille.
+        await self.cards.set(self._card_key('invite'), {
+            'guest': record.get('guest'), 'others': record.get('others') or [], 'organizer': record.get('organizer'),
+            'workiq': record.get('workiq'), 'endpoint': record.get('endpoint'), 'start': start.isoformat(),
+            'expires': time.time() + INVITE_TTL})
+        return await self._after_plan(http, f'Proposition envoyée à Camille : {self._slot_label(start, end)}. Elle '
+                                            'répond dans sa conversation Teams ; l’invitation Outlook sera créée après '
+                                            'son accord.')
+
+    async def _invite_send(self, http: httpx.AsyncClient, identity: UserIdentity, start_iso) -> Reply:
+        """Invitation Outlook de la réunion de remise, seulement pour le créneau accepté par Camille."""
+        detail = await self._detail(http)
+        slot = handover(detail) if detail else {'status': 'none'}
+        if slot['status'] != 'accepted' or not isinstance(start_iso, str) or slot['start'].isoformat() != start_iso:
+            return Reply('Ce créneau n’est pas (ou plus) accepté par Camille : aucune invitation envoyée.')
+        start, end = slot['start'], slot['end']
         label = self._slot_label(start, end)
+        # Un envoi par créneau et par déclaration du dossier (une démo réinitialisée repart de zéro).
+        marker = (f"handover-invited:{self.profiles.tenant}:{TICKET_ID}:{detail['ticket'].get('createdAt')}:"
+                  f'{start.isoformat()}')
+        if not await self.cards.set_if_absent(marker, {'at': time.time()}):
+            return Reply(f'L’invitation pour le {label} a déjà été envoyée : vérifiez votre agenda Outlook.')
+        record = await self.cards.get(self._card_key('invite')) or {}
+        invite = self._invitation(detail, record.get('organizer') or '')
+        guest_name, guest_mail = record.get('guest') or ('Camille', '')
+        others = tuple(tuple(o) for o in record.get('others') or [])
         text = lambda value, **extra: {'type': 'TextBlock', 'text': value, 'wrap': True, **extra}
+        home = {'type': 'Action.Submit', 'title': 'Accueil', 'data': {'action': self.HOME}}
         compose = outlook_compose_link(subject=invite['subject'], body=invite['plain'], start=start, end=end,
-                                       attendees=[guest_mail] if guest_mail else [], location=self.LOCATION)
-        manual = lambda reason: Reply(
-            f'Créneau du {label} tracé dans {REFERENCE}. {reason} Ouvrez l’invitation pré-remplie dans Outlook.',
-            [{'type': 'AdaptiveCard', 'version': '1.4', 'body': [
-                text('Créneau tracé dans le dossier ✅', weight='Bolder', size='Medium'),
-                text(f'{label} · {self.RECORDED}'),
-                text(reason, color='Warning'),
-                text('L’invitation Outlook est pré-remplie (objet, participants, préparation). Rien n’est envoyé tant '
-                     'que vous ne cliquez pas « Envoyer » dans Outlook.', isSubtle=True, size='Small')], 'actions': [
-                {'type': 'Action.OpenUrl', 'title': 'Ouvrir l’invitation dans Outlook', 'url': compose},
-                {'type': 'Action.Submit', 'title': 'Accueil', 'data': {'action': self.HOME}}]}])
+                                       attendees=[m for m in (guest_mail, *(o[1] for o in others)) if m],
+                                       location=self.LOCATION)
+
+        async def manual(reason: str) -> Reply:
+            await self.cards.delete(marker)
+            return Reply(f'{reason} Ouvrez l’invitation pré-remplie dans Outlook.', [{
+                'type': 'AdaptiveCard', 'version': '1.4', 'body': [
+                    text('Invitation à envoyer depuis Outlook', weight='Bolder', size='Medium'),
+                    text(f'{label} · rendez-vous accepté par Camille.'), text(reason, color='Warning'),
+                    text('L’invitation Outlook est pré-remplie (objet, participants, déroulé). Rien n’est envoyé tant '
+                         'que vous ne cliquez pas « Envoyer » dans Outlook.', isSubtle=True, size='Small')],
+                'actions': [{'type': 'Action.OpenUrl', 'title': 'Ouvrir l’invitation dans Outlook', 'url': compose},
+                            home]}])
+
         if self.scheduler is None or not record.get('workiq') or not guest_mail:
-            return manual('Envoi direct indisponible : Work IQ non configuré ou adresse de Camille non résolue.')
-        transaction = str(uuid.uuid5(uuid.NAMESPACE_URL, f'{self.PLAN_KEY}:{identity.tenant_id}:{TICKET_ID}:{start.isoformat()}'))
+            return await manual('Envoi direct indisponible : Work IQ non configuré ou adresse de Camille non résolue.')
+        transaction = str(uuid.uuid5(uuid.NAMESPACE_URL, f'{self.PLAN_KEY}:{identity.tenant_id}:{TICKET_ID}:'
+                                                         f'{start.isoformat()}'))
         try:
             event = await self.scheduler.invite(subject=invite['subject'], html=invite['html'], start=start, end=end,
                                                 attendee=(guest_name, guest_mail), location=self.LOCATION,
-                                                transaction_id=transaction, endpoint=record.get('endpoint', ''))
+                                                transaction_id=transaction, endpoint=record.get('endpoint', ''),
+                                                **({'others': others} if others else {}))
         except WorkIQPolicyDenied:
-            return manual('La politique Work IQ du tenant n’autorise pas encore la création d’événements '
-                          '(lecture seule par défaut) : envoi direct refusé, rien n’a été créé.')
+            return await manual('La politique Work IQ du tenant n’autorise pas encore la création d’événements '
+                                '(lecture seule par défaut) : envoi direct refusé, rien n’a été créé.')
         except WorkIQUncertain:
-            return Reply(f'Créneau du {label} tracé dans {REFERENCE}. Résultat de l’envoi de l’invitation non '
-                         'vérifié : contrôlez votre agenda Outlook avant toute nouvelle tentative.')
+            return Reply(f'Résultat de l’envoi de l’invitation pour le {label} non vérifié : contrôlez votre agenda '
+                         'Outlook avant toute nouvelle tentative.')
         except Exception as exc:
             logger.warning('workiq_invite_unavailable: %s: %s', type(exc).__name__, str(exc)[:200])
-            return manual('Work IQ n’a pas pu créer l’événement ; rien n’a été créé.')
-        actions = [{'type': 'Action.Submit', 'title': 'Accueil', 'data': {'action': self.HOME}}]
+            return await manual('Work IQ n’a pas pu créer l’événement ; rien n’a été créé.')
+        actions = [home]
         if isinstance(event.get('webLink'), str) and event['webLink'].startswith('https://'):
             actions.insert(0, {'type': 'Action.OpenUrl', 'title': 'Ouvrir dans Outlook', 'url': event['webLink']})
-        return Reply(f'Invitation envoyée à {guest_name} pour le {label} ({REFERENCE}).', [{
+        people = ' · '.join([guest_name, *(o[0] or 'technicien' for o in others)])
+        return Reply(f'Invitation envoyée à {people} pour le {label} ({REFERENCE}).', [{
             'type': 'AdaptiveCard', 'version': '1.4', 'body': [
                 text('✅ Invitation envoyée', weight='Bolder', size='Medium', color='Good'),
                 {'type': 'FactSet', 'facts': [
-                    {'title': 'Créneau', 'value': label}, {'title': 'Participants', 'value': f'Vous · {guest_name}'},
+                    {'title': 'Créneau', 'value': label}, {'title': 'Participants', 'value': f'Vous · {people}'},
                     {'title': 'Ticket', 'value': REFERENCE}, {'title': 'Lieu', 'value': self.LOCATION}]},
-                text('Événement créé dans votre agenda par le serveur Agenda Work IQ (au nom de votre compte), '
-                     'invitation envoyée par '
-                     'Outlook. ' + self.RECORDED,
-                     isSubtle=True, size='Small')], 'actions': actions}])
+                text('Créneau accepté par Camille dans Teams ; événement créé dans votre agenda par le serveur Agenda '
+                     'Work IQ (au nom de votre compte), invitation envoyée par Outlook.', isSubtle=True,
+                     size='Small')], 'actions': actions}])
 
     @staticmethod
     async def _ticket(http: httpx.AsyncClient, ticket_id: str) -> Reply:
@@ -918,11 +1157,16 @@ class TechnicianDesk:
                     if RESET_WORDS.search(text):
                         return await self._reset_offer()
                     if ARRIVAL_INTENT.search(text) and not re.search('camille', text, re.I):
+                        if not self.plans_handover:
+                            return await self._dashboard(http, 'Les arrivées sont déclarées par les RH dans leur '
+                                                               'espace : vous êtes prévenu dès que le ticket est créé.')
                         return await self._arrival_offer(http, text)
                     if is_search(text) or (is_question(text) and not (
                             PLAN_WORDS.search(text) or DOSSIER_WORDS.search(text) or QUEUE_WORDS.search(text))):
                         return await self._search(text)
                     if PLAN_WORDS.search(text):
+                        if not self.plans_handover:
+                            return await self._open(http, TICKET_ID)
                         return await self._plan(http, identity)
                     if DOSSIER_WORDS.search(text):
                         named = TICKET_ID if re.search('camille', text, re.I) else None
@@ -937,12 +1181,16 @@ class TechnicianDesk:
                     return await self._reset_offer()
                 if action == RESET_CONFIRM:
                     return await self._reset(http, data.get('token'))
+                if action in (PLAN, PLAN_PICK, PLAN_SEND, INVITE) and not self.plans_handover:
+                    return await self._open(http, TICKET_ID)
                 if action == PLAN:
                     return await self._plan(http, identity)
                 if action == PLAN_PICK:
                     return await self._plan_pick(http, data.get('token'), data.get('slot'))
                 if action == PLAN_SEND:
                     return await self._plan_send(http, me, identity, data.get('token'), data.get('slot'))
+                if action == INVITE:
+                    return await self._invite_send(http, identity, data.get('start'))
                 if action == QUEUE:
                     return await self._queue(http)
                 if action == self.SEARCH and isinstance(data.get('q'), str) and data['q'].strip():
@@ -1017,9 +1265,17 @@ class TechnicianDesk:
                                              'reference': created['reference'], 'name': card['payload']['name'],
                                              'date': long_date(card['payload']['arrivalDate'])})
                     return await self._created(detail, created)
+                if card.get('op') == 'automate' and card.get('key') == 'account':
+                    detail = await self._run_automation(http, case_id, card['task'], card['version'])
+                    reply = await self._screen(detail)
+                    reply.text = (f'Compte créé par l’automatisation de l’annuaire (simulation J-{ACCOUNT_DAYS}). '
+                                  + reply.text)
+                    return reply
                 if card.get('op') == 'declare':
+                    if not self.plans_handover:
+                        return Reply('Les arrivées sont déclarées par les RH. Rien n’a été créé.')
                     key = str(uuid.uuid5(uuid.NAMESPACE_URL, f'onboarding:{identity.tenant_id}:{TICKET_ID}'))
-                    declared = (await http.post('/api/onboarding', json=ARRIVAL,
+                    declared = (await http.post('/api/onboarding', json=demo_arrival(datetime.now(PARIS).date()),
                                                 headers={'Idempotency-Key': key})).raise_for_status().json()
                     if not declared.get('replayed'):
                         self._events.append({'kind': 'arrival', 'ticket': TICKET_ID, 'by': 'support'})
@@ -1036,7 +1292,9 @@ class TechnicianDesk:
                     if task['status'] != 'done' or task['version'] <= card['version']:
                         raise ValueError('Validation non vérifiable.')
                     self._changed = True
-                    self._events.append({'kind': 'step', 'ticket': case_id, 'label': LABELS[task['key']]})
+                    name, reference, _ = self._who(detail)
+                    self._events.append({'kind': 'step', 'ticket': case_id, 'label': LABELS[task['key']],
+                                         'key': task['key'], 'by': 'support', 'reference': reference, 'name': name})
                     reply = await self._screen(detail)
                     reply.text = f"Étape « {LABELS[task['key']]} » validée. {reply.text}"
                     return reply

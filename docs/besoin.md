@@ -8,15 +8,24 @@ données fictives.
 
 | # | Étape | Règle de comportement vérifiable |
 | --- | --- | --- |
-| 1 | **Préparer une arrivée** | Le support crée le dossier (compte, matériel, logiciels, charte, remise du PC). L'agent ne le fait **jamais**. |
-| 2 | **Accueillir dans Teams** | Message proactif dès qu'une arrivée est enregistrée (déclencheur à valider), **jamais envoyé deux fois**. |
+| 1 | **Préparer une arrivée** | Les RH déclarent l'arrivée (nom de test, date, service, lieu, compte pilote) : un ticket est créé dans l'ITSM. Le dossier suit le compte (automatisation à J-7), le matériel et les logiciels (technicien), la remise du PC et la charte (jour J). L'agent ne crée **jamais** de dossier de lui-même. |
+| 2 | **Accueillir dans Teams** | Message proactif dès que le compte existe (avant, le nouvel arrivant n'a rien ; déclencheur à valider), **jamais envoyé deux fois**, lisible sans poste (Teams mobile ou web). |
 | 3 | **Guider** | Lit l'avancement **réel** du dossier, propose la prochaine étape, répond à partir de documents validés **en citant la source**. |
 | 4 | **Qualifier une demande** | Recueille le besoin, affiche un **brouillon** (catégorie, titre, description) et attend la **confirmation** avant de créer le ticket. |
 | 5 | **Suivre la demande** | La référence du ticket n'apparaît **qu'après création réussie**. Les notes internes du support restent invisibles. |
-| 6 | **Préparer la remise du PC** | Un créneau proposé n'est **jamais** présenté comme une réservation confirmée dans l'agenda. |
+| 6 | **Préparer la remise du PC** | Les RH proposent un créneau ; le nouvel arrivant le valide dans sa conversation. Un créneau proposé n'est **jamais** présenté comme une réservation confirmée avant son accord. |
 
 **Hors périmètre** : modification de comptes, droits, MFA, logiciels, équipements. Impression,
 Outlook, accès et installations logicielles : plus tard.
+
+## Retour d'atelier (27/11)
+
+- Les RH déclarent l'arrivée dans l'assistant, qui crée le ticket dans l'ITSM.
+- Les RH suivent une frise d'avancement plutôt qu'une longue conversation, puis l'assistant leur propose la
+  réunion de remise.
+- Le nouvel arrivant valide lui-même le créneau dans la conversation. Il n'a pas accès à un poste avant la
+  remise : c'est la RH qui pilote jusque-là.
+- Les processus, délais et responsabilités opérationnelles restent à valider avec le support.
 
 ## Premier jalon
 

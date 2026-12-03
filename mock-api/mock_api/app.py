@@ -287,6 +287,20 @@ def create_app(store: Store | None = None, *, pilot: PilotCase | None = None) ->
                                    _datetime_with_offset(body.get('endAt'), 'endAt'))
         return Response(status_code=204)
 
+    @app.post("/api/tickets/{ticket_id}/handover/response")
+    async def respond_handover(ticket_id: str, request: Request) -> Response:
+        user = authenticate(request)
+        csrf(request, user)
+        body = await json_body(request)
+        accept, on_behalf = body.get("accept"), body.get("onBehalf", False)
+        if not isinstance(accept, bool) or not isinstance(on_behalf, bool):
+            raise ApiError(400, "invalid_input", "accept et onBehalf doivent être booléens.")
+        note = _text(body, "note", 1, 300, required=False)
+        async with ticket_store(ticket_id, write=True) as scope:
+            scope.respond_handover(user, _uuid(ticket_id, 'id'), _version(body.get('expectedVersion')), accept,
+                                   ' '.join(note.split()) if note else None, on_behalf)
+        return Response(status_code=204)
+
     @app.get("/api/health/ready")
     async def ready(request: Request) -> dict[str, str]:
         user = authenticate(request)

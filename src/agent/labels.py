@@ -1,8 +1,8 @@
 """Libellés préformatés côté agent pour les cartes (contrat M365) et les réponses.
 
-Règle produit : un créneau de remise est **toujours** présenté comme proposé,
-jamais comme réservé ou confirmé (le contrat de l'API n'expose aucun statut
-de confirmation vérifiable).
+Règle produit : un créneau de remise est présenté comme proposé, jamais comme
+réservé ou confirmé, tant que le nouvel arrivant ne l'a pas accepté (statut
+`accepted` du dossier, posé par sa réponse ou par les RH pour lui).
 """
 
 from __future__ import annotations
@@ -17,7 +17,10 @@ MONTHS = [
 ]
 
 SLOT_STATUS_LABEL = "Créneau proposé — non réservé dans votre agenda"
+SLOT_ACCEPTED_LABEL = "Rendez-vous confirmé — vous avez accepté ce créneau"
+SLOT_ACCEPTED_BY_HR_LABEL = "Rendez-vous confirmé — accord transmis par les RH"
 HANDOVER_PROPOSED = "proposed"
+HANDOVER_ACCEPTED = "accepted"
 
 TICKET_STATUS_LABELS = {
     "new": "Nouvelle",
@@ -91,8 +94,9 @@ def datetime_label(value: Any, tz: str) -> str:
 
 
 def slot_labels(onboarding: dict[str, Any] | None, tz: str) -> dict[str, str] | None:
-    """Libellés du créneau, seulement si `handoverStatus == proposed`."""
-    if not onboarding or onboarding.get("handoverStatus") != HANDOVER_PROPOSED:
+    """Libellés du créneau, seulement s'il est proposé (`proposed`) ou accepté (`accepted`)."""
+    status = (onboarding or {}).get("handoverStatus")
+    if status not in (HANDOVER_PROPOSED, HANDOVER_ACCEPTED):
         return None
     start = parse_datetime(onboarding.get("handoverStartAt"))
     end = parse_datetime(onboarding.get("handoverEndAt"))
@@ -100,19 +104,24 @@ def slot_labels(onboarding: dict[str, Any] | None, tz: str) -> dict[str, str] | 
         return None
     zone = _zone(tz)
     start, end = start.astimezone(zone), end.astimezone(zone)
+    accepted = status == HANDOVER_ACCEPTED
     return {
         "slotStart": onboarding["handoverStartAt"],
         "slotEnd": onboarding["handoverEndAt"],
         "slotDateLabel": date_label(start),
         "slotStartLabel": f"{start:%H:%M}",
         "slotEndLabel": f"{end:%H:%M}",
-        "slotStatusLabel": SLOT_STATUS_LABEL,
+        "slotState": status,
+        "slotProposed": not accepted,
+        "slotStatusLabel": (SLOT_ACCEPTED_BY_HR_LABEL if onboarding.get("handoverAnsweredBy") == "hr"
+                            else SLOT_ACCEPTED_LABEL) if accepted else SLOT_STATUS_LABEL,
         "locationLabel": onboarding.get("location") or "Lieu à préciser par le support",
     }
 
 
 def slot_sentence(slot: dict[str, str]) -> str:
-    return (
-        f"Remise du PC : {SLOT_STATUS_LABEL.lower()} par le support — le {slot['slotDateLabel']} "
-        f"de {slot['slotStartLabel']} à {slot['slotEndLabel']} ({slot['locationLabel']})."
-    )
+    when = f"le {slot['slotDateLabel']} de {slot['slotStartLabel']} à {slot['slotEndLabel']} ({slot['locationLabel']})"
+    if slot.get("slotState") == HANDOVER_ACCEPTED:
+        return f"Remise du PC : {slot['slotStatusLabel'].lower()} — {when}."
+    return (f"Remise du PC : {SLOT_STATUS_LABEL.lower()}, en attente de votre réponse — {when}. "
+            "Répondez « Ce créneau me convient » ou « Proposer un autre créneau ».")

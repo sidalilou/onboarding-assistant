@@ -31,7 +31,7 @@ CARD_ACTIONS = {
     "confirm_ticket", "cancel_ticket", "confirm_comment", "cancel_comment",
     "show_progress", "start_request", "track_ticket", "request_other_slot",
     "list_tickets", "show_handover", "show_briefing", "faq",
-    "preview_calendar_slot", "confirm_calendar_slot",
+    "preview_calendar_slot", "confirm_calendar_slot", "accept_handover_slot", "decline_handover_slot",
 }
 
 

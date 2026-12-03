@@ -36,6 +36,7 @@ OPERATIONS: dict[str, tuple[str, str, bool]] = {
     'update_task': ('PATCH', '/api/tickets/{ticket_id}/tasks/{task_id}', True),
     'create_onboarding': ('POST', '/api/onboarding', True),
     'propose_handover': ('POST', '/api/tickets/{ticket_id}/handover', True),
+    'respond_handover': ('POST', '/api/tickets/{ticket_id}/handover/response', True),
     'ready': ('GET', '/api/health/ready', False),
 }
 

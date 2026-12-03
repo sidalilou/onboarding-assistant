@@ -13,23 +13,17 @@
     "slotStartLabel": "10:30",
     "slotEndLabel": "11:00",
     "slotStatusLabel": "Créneau proposé — non réservé dans votre agenda",
-    "locationLabel": "Site fictif - bâtiment A"
+    "locationLabel": "Site fictif - bâtiment A",
+    "slotState": "proposed",
+    "slotProposed": true,
+    "slotStart": "2026-12-01T09:30:00Z"
   },
   "guides": [
     {
       "heading": "Horaires et accueil sur site",
       "body": "L'accueil du site fictif est ouvert de 8 h 30 à 18 h du lundi au vendredi. Le premier jour, présentez-vous à l'accueil du bâtiment A muni d'une pièce d'identité : votre badge provisoire vous y est remis.",
       "source": "Guide pratique du premier jour (fictif, validé POC) — Horaires et accueil sur site (infos-pratiques.md)"
-    },
-    {
-      "heading": "Première connexion",
-      "body": "Lors de la remise du matériel, le support vous accompagne pour la première connexion. Aucun mot de passe ne doit être communiqué par messagerie, ni à l'assistant.",
-      "source": "Poste de travail et outils (fictif, validé POC) — Première connexion (poste-de-travail.md)"
-    },
-    {
-      "heading": "Restauration",
-      "body": "Un restaurant d'entreprise fictif est accessible au rez-de-chaussée du bâtiment B de 11 h 45 à 14 h. Le paiement se fait avec le badge.",
-      "source": "Guide pratique du premier jour (fictif, validé POC) — Restauration (infos-pratiques.md)"
     }
-  ]
+  ],
+  "withWorkstation": false
 }

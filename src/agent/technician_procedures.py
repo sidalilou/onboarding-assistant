@@ -26,6 +26,7 @@ class Procedure:
 
 
 PROCEDURES: dict[str, Procedure] = {
+    # Créé par l'automatisation de l'annuaire à J-7 (simulée dans la démo) : référence pour un contrôle manuel.
     'account': Procedure(
         objective='Compte nominatif prêt au moins 5 jours avant l’arrivée.',
         steps=('Comparer l’identité, le service et la date d’arrivée avec la fiche d’arrivée.',
@@ -63,21 +64,22 @@ PROCEDURES: dict[str, Procedure] = {
         evidence='Liste des logiciels installés avec leur version.',
         caution='Toute demande hors catalogue passe par un ticket distinct.'),
     'charter': Procedure(
-        objective='Charte informatique en vigueur lue et signée avant la remise du PC.',
-        steps=('Envoyer la version publiée de la charte au nouvel arrivant.',
+        objective='Charte informatique en vigueur lue et signée par le nouvel arrivant le jour de la remise, '
+                  'sur le poste remis (il n’a pas de poste avant).',
+        steps=('Présenter la version publiée de la charte sur le poste remis.',
                'Rappeler les points clés : mots de passe, données, usage personnel, incidents.',
-               'Recueillir la signature électronique ou papier.',
+               'Recueillir la signature électronique ou papier du nouvel arrivant.',
                'Archiver la preuve dans le dossier.'),
-        checks=(('chk_charter_1', 'Version en vigueur envoyée'),
-                ('chk_charter_2', 'Signature recueillie et datée'),
+        checks=(('chk_charter_1', 'Version en vigueur présentée'),
+                ('chk_charter_2', 'Signature du nouvel arrivant recueillie et datée'),
                 ('chk_charter_3', 'Preuve archivée dans le dossier'),
                 ('chk_charter_4', 'Questions éventuelles traitées')),
         evidence='Charte signée et datée, archivée au dossier.',
-        caution='Sans charte signée, la remise du PC reste bloquée.'),
+        caution='La signature est celle du nouvel arrivant : vous l’attestez, vous ne signez pas à sa place.'),
     'pc_handover': Procedure(
         objective='Remise accompagnée : le nouvel arrivant repart autonome sur son poste.',
-        steps=('Convenir d’un créneau avec le nouvel arrivant. Une proposition n’est pas une réservation.',
-               'Le jour J, vérifier l’identité en présentiel.',
+        steps=('Se présenter au rendez-vous proposé par les RH et accepté par le nouvel arrivant.',
+               'Vérifier l’identité en présentiel.',
                'Accompagner la première connexion et l’enrôlement MFA.',
                'Tester Teams, la messagerie et le VPN, puis faire signer le bon de remise.'),
         checks=(('chk_pc_handover_1', 'Identité vérifiée en présentiel'),

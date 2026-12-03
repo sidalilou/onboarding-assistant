@@ -82,7 +82,7 @@ def test_each_profile_gets_its_own_dashboard_and_actions_notify_teams():
             await bridge.handle(signed(INES.object_id, 'delay', delay))
         result = await bridge.handle(signed(ALAN.object_id, 'delay', delay))
         assert result['step'] == 'Création du compte' and result['hrNotified']
-        assert 'Retard signalé par le support' in p.inbox[INES.object_id][-1].text
+        assert 'Retard signalé par le technicien' in p.inbox[INES.object_id][-1].text
         board = await bridge.handle(signed(INES.object_id, 'dashboard'))
         assert next(a for a in board['arrivals'] if a['id'] == TICKET_ID)['late']
         # Nouvel arrivant → demande : référence après création, technicien prévenu, double clic sans doublon.

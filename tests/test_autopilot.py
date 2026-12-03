@@ -80,7 +80,7 @@ def test_sweep_notifies_once_then_names_completed_and_reopened_steps():
     set_fixture_task(h, "software", "done")
     text = notified_text(h)
     assert "Installation des logiciels » : terminée" in text and "2/5 → 3/5" in text
-    assert "Prochaine étape : Signature de la charte informatique" in text
+    assert "Prochaine étape : Remise du PC" in text
     assert_silent(h)
 
     set_fixture_task(h, "software", "todo")

@@ -197,6 +197,9 @@ class OnboardingTools:
             "locationLabel": onboarding.get("location") or "Lieu à préciser par le support",
             "nextStepLabel": next_step or "Toutes les étapes sont terminées",
             "tasks": task_items,
+            # Avant la remise, le nouvel arrivant n'a pas encore de poste (lecture sur Teams mobile ou web).
+            "handedOver": any(t["key"] == "pc_handover" and t["state"] == "done" for t in task_items),
+            "onboardingVersion": onboarding.get("version"),
         }
         slot = slot_labels(onboarding, self.tz)
         if slot:
