@@ -45,6 +45,27 @@ class WorkIQConsentRequired(WorkIQUnavailable):
         self.url = url
 
 
+PASSTHROUGH = 'passthrough_unavailable'
+PASSTHROUGH_FAILURE = re.compile(r'Connection resolution failed.*getuseraccesstoken', re.S | re.I)
+# Toolbox dont la connexion passthrough a échoué : essayée en dernier pendant une heure (par processus).
+SKIP_SECONDS = 3600
+_SKIPPED: dict[str, float] = {}
+
+
+def ordered(endpoints: tuple[str, ...], preferred: str) -> list[str]:
+    """Ordre d'essai : la dernière toolbox qui a répondu, puis les autres ; celles en échec passthrough à la fin."""
+    import time as _time
+
+    now = _time.monotonic()
+    return sorted(endpoints, key=lambda e: (_SKIPPED.get(e, 0) > now, e != preferred))
+
+
+def skip(endpoint: str) -> None:
+    import time as _time
+
+    _SKIPPED[endpoint] = _time.monotonic() + SKIP_SECONDS
+
+
 CONSENT_URL = re.compile(r'https://[a-z0-9.-]+\.(?:consent\.azure-apihub\.net|azure-apim\.net)/[^\s"\\]+')
 
 
@@ -218,6 +239,11 @@ class WorkIQScheduler:
         link = CONSENT_URL.search(message)
         if link:
             raise WorkIQConsentRequired(link.group(0))
+        if PASSTHROUGH_FAILURE.search(message):
+            # Connexion « passthrough Entra » : sans jeton utilisateur Foundry (canal Teams / Copilot), elle ne peut
+            # pas résoudre l'identité. Comportement attendu : la toolbox OAuth prend le relais, sans bruit d'erreur.
+            logger.info('%s_passthrough_unavailable', label)
+            raise WorkIQUnavailable(PASSTHROUGH)
         logger.warning('%s_toolbox_error: %s', label, message[:600])
         raise WorkIQUnavailable(f'{label}_toolbox_error')
 
@@ -229,7 +255,7 @@ class WorkIQScheduler:
         avant tout appel au serveur passe la main ; une réponse du serveur, même en échec, est définitive.
         """
         consent: WorkIQConsentRequired | None = None
-        order = sorted(self.calendar_endpoints, key=lambda e: e != self.calendar_endpoint)
+        order = ordered(self.calendar_endpoints, self.calendar_endpoint)
         for endpoint in order:
             try:
                 payload = await self._post(endpoint, f'calendar___{name}', arguments)
@@ -238,7 +264,9 @@ class WorkIQScheduler:
             except WorkIQConsentRequired as exc:
                 consent = consent or exc
                 continue
-            except WorkIQUnavailable:
+            except WorkIQUnavailable as exc:
+                if str(exc) == PASSTHROUGH:
+                    skip(endpoint)
                 continue
             except (httpx.TimeoutException, httpx.TransportError):
                 if mutation:
@@ -290,6 +318,23 @@ class WorkIQScheduler:
                 content = {}
         return content if isinstance(content, dict) else {}
 
+    async def _call_any(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        """Appel `workiq___*` sur la première toolbox qui accepte (erreur de toolbox = aucun appel au serveur)."""
+        consent: WorkIQConsentRequired | None = None
+        for endpoint in ordered(self.endpoints, self.endpoint):
+            previous, self.endpoint = self.endpoint, endpoint
+            try:
+                return await self._call(name, arguments)
+            except WorkIQConsentRequired as exc:
+                consent = consent or exc
+            except WorkIQUnavailable as exc:
+                if str(exc) == PASSTHROUGH:
+                    skip(endpoint)
+                elif not str(exc).endswith('_toolbox_error'):
+                    raise
+            self.endpoint = previous
+        raise consent or WorkIQUnavailable('all_endpoints_failed')
+
     async def ask(self, question: str, call_headers: dict[str, str] | None = None) -> str:
         """Recherche Microsoft 365 (SharePoint, fichiers, courriels) via Work IQ, avec les droits délégués du tour.
 
@@ -297,7 +342,7 @@ class WorkIQScheduler:
         WorkIQUnavailable si aucune toolbox ne répond.
         """
         consent: WorkIQConsentRequired | None = None
-        for endpoint in sorted(self.endpoints, key=lambda e: e != self.endpoint):
+        for endpoint in ordered(self.endpoints, self.endpoint):
             try:
                 payload = await self._post(endpoint, 'workiq___ask', {'question': question[:500],
                                                                       'timeZone': 'Europe/Paris'}, call_headers)
@@ -306,7 +351,9 @@ class WorkIQScheduler:
             except WorkIQConsentRequired as exc:
                 consent = consent or exc
                 continue
-            except WorkIQUnavailable:
+            except WorkIQUnavailable as exc:
+                if str(exc) == PASSTHROUGH:
+                    skip(endpoint)
                 continue
             except (httpx.HTTPError, ValueError) as exc:
                 logger.warning('workiq_ask_failed: %s: %s', type(exc).__name__, str(exc)[:300])
@@ -333,7 +380,7 @@ class WorkIQScheduler:
                            others: tuple[str, ...] = ()) -> Availability:
         consent: WorkIQConsentRequired | None = None
         # La dernière toolbox qui a répondu est essayée en premier (OAuth dans Teams, Entra ailleurs).
-        for endpoint in sorted(self.endpoints, key=lambda e: e != self.endpoint):
+        for endpoint in ordered(self.endpoints, self.endpoint):
             self.endpoint = endpoint
             try:
                 found = await self._availability(me_oid, guest_oid, start, end, others)
@@ -346,7 +393,13 @@ class WorkIQScheduler:
             except WorkIQUnavailable as exc:
                 if str(exc) == 'identity_mismatch':
                     raise
-                logger.warning('workiq_endpoint_unavailable: %s', exc)
+                if str(exc) == PASSTHROUGH:
+                    skip(endpoint)
+                elif str(exc) == 'no_call_context':
+                    # Routine ou évaluation (invocation) : pas d'utilisateur Teams, donc pas d'agenda délégué.
+                    logger.info('workiq_endpoint_unavailable: %s', exc)
+                else:
+                    logger.warning('workiq_endpoint_unavailable: %s', exc)
             except (httpx.HTTPError, ValueError) as exc:
                 logger.warning('workiq_endpoint_failed: %s: %s', type(exc).__name__, str(exc)[:300])
         self.endpoint = self.endpoints[0]
@@ -449,6 +502,36 @@ class WorkIQScheduler:
                 raise WorkIQUnavailable(f'create_{status}')
             raise WorkIQUncertain()
         return event
+
+    async def send_mail(self, *, to: list[str], subject: str, html: str, draft_only: bool = False) -> str:
+        """Écriture (après approbation sur carte uniquement) : e-mail envoyé avec les droits de l'appelant.
+
+        Renvoie « sent » ou « draft » (brouillon déposé dans ses Brouillons Outlook). Lève WorkIQPolicyDenied si la
+        politique du tenant refuse l'écriture, WorkIQUncertain si le résultat n'est pas vérifiable. Le contenu n'est
+        jamais journalisé (il peut porter un secret à usage unique).
+        """
+        message = {'subject': subject[:250], 'body': {'contentType': 'HTML', 'content': html},
+                   'toRecipients': [{'emailAddress': {'address': a}} for a in to]}
+        attempts = [('draft', '/me/messages', message)] if draft_only else [
+            ('sent', '/me/sendMail', {'message': message, 'saveToSentItems': True}),
+            ('draft', '/me/messages', message)]
+        denied = False
+        for outcome, parent, body in attempts:
+            try:
+                result = await self._call_any('create_entity', {'parentUrl': parent,
+                                                            'jsonBody': json.dumps(body, ensure_ascii=False)})
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                raise WorkIQUncertain() from exc
+            status, error = result.get('statusCode'), str(result.get('error') or '')
+            if status in (200, 201, 202, 204):
+                return outcome
+            if status in (400, 403) and ('policy' in error.lower() or 'denied' in error.lower() or status == 403):
+                denied = True
+                continue
+            if status is None or status >= 500:
+                raise WorkIQUncertain()
+            logger.warning('workiq_mail_refused status=%s', status)
+        raise WorkIQPolicyDenied('mail') if denied else WorkIQUnavailable('mail_refused')
 
     async def find_meeting_times(self, attendees: list[str], start: datetime, end: datetime, *,
                                  minutes: int = SLOT_MINUTES) -> list[tuple[datetime, datetime]]:

@@ -14,9 +14,12 @@ s'appuie sur **Work IQ** pour l'agenda et la recherche Microsoft 365.
 
 | Profil | Dans Teams / Copilot |
 | --- | --- |
-| **RH** | Déclare une arrivée en langage naturel (aperçu avant création, ticket créé dans l'ITSM), suit une frise d'avancement avec le responsable de chaque étape, reçoit les alertes de retard, relance le support, propose la réunion de remise du PC (créneaux Work IQ) et envoie l'invitation Outlook une fois le créneau accepté. Ne valide aucune étape technique. |
-| **Technicien** | Tableau de bord des arrivées et de la file support, prépare le matériel et les logiciels (contrôles obligatoires), signale un retard, voit le compte créé par l'automatisation à J-7, remet le PC au rendez-vous confirmé et atteste la charte signée. |
-| **Nouvel arrivant** | Sans poste avant la remise : reçoit un accueil court et le créneau de remise, qu'il accepte ou refuse depuis Teams mobile ou web. Après la remise : suit son dossier, obtient des réponses citées, crée une demande de support après confirmation d'un brouillon. |
+| **RH** | En langage naturel (Teams ou Copilot), sur toutes ses arrivées : déclare une ou plusieurs arrivées (une carte de confirmation pour le lot), suit le portefeuille et les retards, simule la création du compte et fait envoyer le Temporary Access Pass au manager par e-mail (Work IQ, jamais affiché), organise la réunion de remise avec le technicien, enregistre l'accord de l'arrivant, relance le support, prépare le pack d'accueil. Ne valide aucune étape technique. |
+| **Technicien** | File des préparations de toutes les arrivées triée par échéance, poste déduit du service avec contrôle du stock, procédures (Agent Skills), validation des étapes avec contrôles obligatoires, retards signalés aux RH, file support. |
+| **Nouvel arrivant** | Sans poste pendant l'onboarding : n'utilise pas l'assistant (espace désactivé par défaut, `NEWCOMER_SPACE=1` pour le réactiver). |
+
+Orchestration : un agent Harness de Microsoft Agent Framework par profil, avec outils filtrés par rôle, Agent Skills
+et approbation de toute écriture sur carte ([ADR-007](docs/decisions/ADR-007-orchestration-agentique.md)).
 
 Fonctions transverses :
 
@@ -81,7 +84,7 @@ Le guide pas à pas, prérequis compris, est dans [docs/deploiement.md](docs/dep
 4. Publier dans Teams et Microsoft 365 Copilot, puis l'enregistrer dans Agent 365.
 5. Déployer le serveur MCP (passerelle ITSM) et, en option, l'agent déclaratif Copilot.
 
-Le scénario de démonstration à trois profils est décrit dans [docs/demo.md](docs/demo.md).
+Le scénario de démonstration RH ↔ technicien est décrit dans [docs/demo.md](docs/demo.md).
 
 ## Structure du dépôt
 

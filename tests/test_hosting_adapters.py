@@ -135,7 +135,8 @@ def test_pilot_status_needs_no_user_store_or_notification_sink():
     assert json.loads(reply.body) == {'task': 'pilot_status', 'calendarMode': 'outlook_draft',
                                       'calendarWriterEnabled': False, 'twoProfilePilot': False,
                                       'hrProfile': False, 'copilotBridge': False, 'itsmMode': None,
-                                      'workiqMode': 'toolbox',
+                                      'orchestrationMode': 'agentic', 'agenticDesks': False,
+                                      'newcomerSpace': False, 'workiqMode': 'toolbox',
                                       'workiqDirect': False}
 
 

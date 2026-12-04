@@ -45,6 +45,15 @@ PHONE_NOTE = 'accord obtenu par téléphone'
 
 
 class HRDesk(TechnicianDesk):
+    ROLE = 'hr'
+    STARTERS = (('➕ Déclarer des arrivées', 'Déclare l’arrivée de Jordan Martin le 5 janvier en Comptabilité, site '
+                                            'Saint-Denis, et d’Inès Diallo le 12 janvier au Support.'),
+                ('📊 Mes arrivées', 'Où en sont mes arrivées ? Qui est en retard ?'),
+                ('🔐 Compte et identifiants', 'Simule la création du compte de Jordan puis prépare l’envoi de ses '
+                                             'identifiants à son manager.'),
+                ('📅 Réunion de remise', 'Propose-moi une réunion de remise du PC avec le technicien pour Jordan.'))
+    WELCOME = ('Je vous accompagne sur toutes vos arrivées : déclaration (une ou plusieurs), suivi et retards, compte '
+               'et identifiants, réunion de remise avec le technicien, pack d’accueil et questions RH.')
     ACTION, HOME, QUEUE, DOSSIER = HR_ACTION, HR_HOME, HR_HOME, HR_TIMELINE
     PLAN, PLAN_PICK, PLAN_SEND, INVITE = HR_PLAN, HR_PLAN_PICK, HR_PLAN_SEND, HR_INVITE
     PLAN_TITLE, PLAN_WHAT, PLAN_KEY = '📅 Proposer la réunion de remise du PC', 'la réunion de remise du PC', 'handover'
@@ -326,6 +335,15 @@ class HRDesk(TechnicianDesk):
         if kind == 'delay' and event.get('label') in KEY_BY_LABEL:
             # Le balayage ne renverra pas la même alerte.
             await self.cards.set_if_absent(self._alert_key(ticket['id'], KEY_BY_LABEL[event['label']]), {'at': time.time()})
+        if self._plain():
+            if kind == 'step' and event.get('by') == 'automation':
+                lead = (f'🤖 Compte de {name} créé par l’automatisation de l’annuaire ({reference}, '
+                        f"{ticket['done']}/{ticket['total']}). Prochaine étape : faire transmettre ses identifiants "
+                        'à son manager — demandez-le-moi.')
+            elif kind == 'delay':
+                lead += ' Je peux rédiger la relance : « relance le support pour ' + name + ' ».'
+            await send(self.owner, Reply(f'{lead}\n\nDemandez-moi « où en est {name} ? » pour la frise.'))
+            return
         await send(self.owner, self._timeline_reply(detail, lead))
 
     def _alert_key(self, ticket_id: str, key: str) -> str:
@@ -352,7 +370,12 @@ class HRDesk(TechnicianDesk):
                     name, reference, _ = self._who(detail)
                     lead = (f'⚠️ Échéance dépassée sur {reference} ({name}) : « {late.label} » était attendue '
                             f'{late.when}, arrivée {countdown(left)}. Relancez le support si besoin.')
-                    await send(self.owner, self._timeline_reply(detail, lead))
+                    if self._plain():
+                        # Escalade : la relance est prête à être rédigée et confirmée par les RH.
+                        await send(self.owner, Reply(f'{lead}\n\nDites « relance le support pour {name} » : je '
+                                                     'rédige la relance et vous la confirmez.'))
+                    else:
+                        await send(self.owner, self._timeline_reply(detail, lead))
                     stats['alerted'] += 1
         return stats
 
@@ -370,6 +393,10 @@ class HRDesk(TechnicianDesk):
                     return Reply('Compte ticketing RH non autorisé.')
                 if not (isinstance(data, dict) and data.get('action')):
                     data = None
+                if self.agent is not None:
+                    reply = await self._agentic(http, me, identity, data, text)
+                    if reply is not None:
+                        return reply
                 if data is None:
                     text = text or ''
                     if RESET_WORDS.search(text):

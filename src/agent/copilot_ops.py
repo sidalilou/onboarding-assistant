@@ -14,7 +14,7 @@ import re
 import time
 import uuid
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import Any
 
 import httpx
@@ -22,7 +22,7 @@ from mock_api.store import OTHER_COLLABORATOR_ID
 
 from .arrival_parser import long_date
 from .labels import datetime_label, ticket_status_label
-from .timeline import (DELAY_MARK, DELAY_REASONS, FOLLOW_UP_MARK, LABELS, PARIS, countdown, days_left, handover_note,
+from .timeline import (DELAY_MARK, DELAY_REASONS, DUE_DAYS, FOLLOW_UP_MARK, LABELS, PARIS, countdown, days_left, handover_note,
                        milestones, risks, summary, who)
 
 logger = logging.getLogger(__name__)
@@ -80,6 +80,11 @@ class CopilotOps:
         arrival = (detail.get('onboarding') or {}).get('arrivalDate') or ticket.get('arrivalDate')
         current = next((t for t in sorted(detail.get('tasks') or [], key=lambda t: t.get('position') or 0)
                         if t['status'] != 'done'), None)
+        due = {}
+        if arrival:
+            day = date.fromisoformat(str(arrival)[:10])
+            due = {key: (day - timedelta(days=days)).isoformat() for key, days in DUE_DAYS.items()}
+        open_due = sorted((due[r.key], r.label) for r in rows if r.key in due and r.state != 'done')
         return {
             'id': ticket['id'], 'reference': reference, 'name': name, 'arrivalDate': arrival,
             'arrivalLabel': long_date(arrival), 'countdown': countdown(days_left(detail, today)),
@@ -87,7 +92,10 @@ class CopilotOps:
             'late': bool(risks(rows)), 'currentStep': LABELS.get(current['key']) if current else None,
             'location': (detail.get('onboarding') or {}).get('location'),
             'milestones': [{'key': r.key, 'label': r.label, 'state': r.state, 'when': r.when, 'note': r.note,
-                            'owner': r.owner} for r in rows],
+                            'owner': r.owner, 'due': due.get(r.key)} for r in rows],
+            # Échéance ouverte la plus proche (portefeuille et file technicien triée par échéance).
+            'nextDue': {'date': open_due[0][0], 'label': open_due[0][1]} if open_due else None,
+            'department': (detail.get('onboarding') or {}).get('department'),
             # Réunion de remise : proposée par les RH, confirmée seulement par l'accord du nouvel arrivant.
             'handover': handover_note(detail),
             'handedOver': any(t['key'] == 'pc_handover' and t['status'] == 'done' for t in detail.get('tasks') or []),

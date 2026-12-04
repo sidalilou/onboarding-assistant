@@ -5,82 +5,124 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Tableau d'onboarding</title>
 <style>
+  /* Jetons Fluent 2 (thème clair / sombre de l'hôte) ; aucune ressource externe (CSP). */
   :root {
-    --bg: var(--color-background-primary, #ffffff);
-    --bg2: var(--color-background-secondary, #f5f5f5);
-    --fg: var(--color-text-primary, #242424);
-    --muted: var(--color-text-secondary, #616161);
-    --border: var(--color-border-primary, #e0e0e0);
-    --accent: #0f6cbd;
-    --good: #107c10;
-    --warn: #c50f1f;
-    --radius: 8px;
-    font-family: var(--font-sans, "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif);
+    --neutral-bg1: var(--color-background-primary, #ffffff);
+    --neutral-bg2: var(--color-background-secondary, #fafafa);
+    --neutral-bg3: #f5f5f5;
+    --neutral-fg1: var(--color-text-primary, #242424);
+    --neutral-fg2: var(--color-text-secondary, #424242);
+    --neutral-fg3: #616161;
+    --neutral-stroke1: var(--color-border-primary, #d1d1d1);
+    --neutral-stroke2: #e0e0e0;
+    --brand-bg: #0f6cbd; --brand-bg-hover: #115ea3; --brand-fg: #0f6cbd; --brand-tint: #ebf3fc;
+    --success-fg: #0e700e; --success-bg: #f1faf1; --success-stroke: #9fd89f;
+    --danger-fg: #b10e1c; --danger-bg: #fdf3f4; --danger-stroke: #eeacb2;
+    --warning-fg: #8a3707; --warning-bg: #fff9f5; --warning-stroke: #fdcfb4;
+    --shadow4: 0 0 2px rgba(0,0,0,.12), 0 2px 4px rgba(0,0,0,.14);
+    --shadow8: 0 0 2px rgba(0,0,0,.12), 0 4px 8px rgba(0,0,0,.14);
+    --radius-m: 4px; --radius-l: 8px; --radius-xl: 12px; --radius-circ: 999px;
+    --focus: #000000;
+    font-family: var(--font-sans, "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, Roboto, sans-serif);
   }
   html[data-theme="dark"] {
-    --bg: var(--color-background-primary, #292929); --bg2: var(--color-background-secondary, #1f1f1f);
-    --fg: var(--color-text-primary, #ffffff); --muted: var(--color-text-secondary, #c7c7c7);
-    --border: var(--color-border-primary, #3d3d3d); --accent: #479ef5; --good: #54b054; --warn: #f1707b;
+    --neutral-bg1: var(--color-background-primary, #292929); --neutral-bg2: var(--color-background-secondary, #1f1f1f);
+    --neutral-bg3: #333333; --neutral-fg1: var(--color-text-primary, #ffffff); --neutral-fg2: var(--color-text-secondary, #d6d6d6);
+    --neutral-fg3: #adadad; --neutral-stroke1: var(--color-border-primary, #666666); --neutral-stroke2: #525252;
+    --brand-bg: #115ea3; --brand-bg-hover: #0f6cbd; --brand-fg: #479ef5; --brand-tint: #082338;
+    --success-fg: #54b054; --success-bg: #052505; --success-stroke: #107c10;
+    --danger-fg: #dc626d; --danger-bg: #3b0509; --danger-stroke: #d13438;
+    --warning-fg: #faa06b; --warning-bg: #4a1e04; --warning-stroke: #da3b01;
+    --shadow4: 0 0 2px rgba(0,0,0,.24), 0 2px 4px rgba(0,0,0,.28);
+    --shadow8: 0 0 2px rgba(0,0,0,.24), 0 4px 8px rgba(0,0,0,.28);
+    --focus: #ffffff;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--fg); font-size: 14px; line-height: 1.4; }
-  main { padding: 12px 14px 14px; }
-  header { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-  h1 { font-size: 16px; margin: 0; }
-  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 16px 0 8px; }
-  .sub { color: var(--muted); font-size: 12px; }
-  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; align-items: center; }
-  .chip { background: var(--bg2); border: 1px solid var(--border); border-radius: 999px; padding: 2px 10px; font-size: 12px; }
-  .chip.warn { color: var(--warn); border-color: var(--warn); }
-  .card { border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; margin-bottom: 10px; background: var(--bg); }
-  .card.late { border-left: 4px solid var(--warn); }
-  .row { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; flex-wrap: wrap; }
-  .title { font-weight: 600; }
-  .badge { font-size: 12px; padding: 1px 8px; border-radius: 999px; background: var(--bg2); }
-  .status { margin: 6px 0 2px; font-weight: 600; }
-  .status.late { color: var(--warn); } .status.ok { color: var(--good); }
-  ol.timeline { list-style: none; display: flex; padding: 0; margin: 12px 0 6px; overflow-x: auto; }
-  ol.timeline li { flex: 1 0 84px; position: relative; text-align: center; padding: 0 2px; }
-  ol.timeline li::before { content: ""; position: absolute; top: 9px; left: -50%; width: 100%; height: 2px; background: var(--border); z-index: 0; }
-  ol.timeline li:first-child::before { display: none; }
-  ol.timeline li.done::before { background: var(--good); }
-  .dot { position: relative; z-index: 1; display: inline-flex; width: 20px; height: 20px; border-radius: 50%; align-items: center;
-         justify-content: center; font-size: 11px; color: #fff; background: var(--border); }
-  li.done .dot { background: var(--good); } li.current .dot { background: var(--accent); }
-  li.late .dot, li.signalled .dot { background: var(--warn); }
-  .step { font-size: 11.5px; margin-top: 4px; } .when { font-size: 11px; color: var(--muted); }
-  li.late .step, li.signalled .step { color: var(--warn); font-weight: 600; }
-  .note { font-size: 11px; color: var(--warn); } .note.info { color: var(--muted); }
-  .owner { font-size: 10.5px; color: var(--muted); font-style: italic; }
-  .updates { margin: 8px 0 0; padding-left: 16px; font-size: 12px; color: var(--muted); }
-  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
-  button { font: inherit; font-size: 13px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg2); color: var(--fg);
-           padding: 5px 12px; cursor: pointer; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  button:disabled { opacity: .55; cursor: default; }
-  form { margin-top: 10px; display: grid; gap: 8px; padding: 10px; border-radius: var(--radius); background: var(--bg2); }
-  label { font-size: 12px; color: var(--muted); display: grid; gap: 3px; }
-  textarea, input, select { font: inherit; font-size: 13px; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--border);
-                            background: var(--bg); color: var(--fg); width: 100%; }
-  textarea { min-height: 56px; resize: vertical; }
-  .list { border: 1px solid var(--border); border-radius: var(--radius); }
-  .list > div { padding: 8px 12px; border-top: 1px solid var(--border); }
-  .list > div:first-child { border-top: 0; }
-  .toast { margin-top: 10px; padding: 8px 10px; border-radius: 6px; background: var(--bg2); border-left: 4px solid var(--good); }
-  .toast.error { border-left-color: var(--warn); }
-  .preview dt { font-size: 12px; color: var(--muted); } .preview dd { margin: 0 0 6px; }
-  .foot { margin-top: 12px; font-size: 11px; color: var(--muted); }
-  .empty { color: var(--muted); padding: 8px 0; }
+  body { margin: 0; background: var(--neutral-bg1); color: var(--neutral-fg1); font-size: 14px; line-height: 20px; }
+  main { padding: 16px; max-width: 1100px; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: var(--radius-m); }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 20px; line-height: 28px; font-weight: 600; margin: 0; }
+  h2 { font-size: 16px; line-height: 22px; font-weight: 600; margin: 20px 0 10px; }
+  .caption { color: var(--neutral-fg3); font-size: 12px; line-height: 16px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 8px; margin: 14px 0 4px; }
+  .kpi { background: var(--neutral-bg2); border: 1px solid var(--neutral-stroke2); border-radius: var(--radius-l); padding: 10px 12px; }
+  .kpi b { display: block; font-size: 24px; line-height: 32px; font-weight: 600; }
+  .kpi.danger b { color: var(--danger-fg); }
+  [role="tablist"] { display: flex; gap: 4px; margin-top: 14px; border-bottom: 1px solid var(--neutral-stroke2); }
+  [role="tab"] { border: 0; background: none; color: var(--neutral-fg2); padding: 8px 12px; font: inherit; font-weight: 600; cursor: pointer;
+                 border-bottom: 3px solid transparent; border-radius: var(--radius-m) var(--radius-m) 0 0; }
+  [role="tab"][aria-selected="true"] { color: var(--neutral-fg1); border-bottom-color: var(--brand-bg); }
+  [role="tab"]:hover { background: var(--neutral-bg3); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 460px), 1fr)); gap: 12px; }
+  .card { background: var(--neutral-bg1); border: 1px solid var(--neutral-stroke2); border-radius: var(--radius-xl); box-shadow: var(--shadow4);
+          padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+  .card:hover { box-shadow: var(--shadow8); }
+  .card.late { border-top: 3px solid var(--danger-fg); }
+  .row { display: flex; justify-content: space-between; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .name { font-size: 16px; font-weight: 600; }
+  .pill { font-size: 12px; line-height: 16px; padding: 2px 8px; border-radius: var(--radius-circ); border: 1px solid var(--neutral-stroke2);
+          background: var(--neutral-bg3); color: var(--neutral-fg2); white-space: nowrap; }
+  .pill.danger { background: var(--danger-bg); border-color: var(--danger-stroke); color: var(--danger-fg); font-weight: 600; }
+  .pill.success { background: var(--success-bg); border-color: var(--success-stroke); color: var(--success-fg); }
+  .pill.brand { background: var(--brand-tint); border-color: transparent; color: var(--brand-fg); }
+  .progress { height: 4px; border-radius: var(--radius-circ); background: var(--neutral-stroke2); overflow: hidden; }
+  .progress > span { display: block; height: 100%; background: var(--brand-bg); }
+  .card.late .progress > span { background: var(--danger-fg); }
+  .next { font-size: 13px; color: var(--neutral-fg2); }
+  .next strong { color: var(--neutral-fg1); }
+  ol.stepper { list-style: none; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(60px, 1fr); padding: 0; margin: 6px 0 0;
+               overflow-x: auto; gap: 0; }
+  ol.stepper li { position: relative; text-align: center; padding: 0 3px 2px; }
+  ol.stepper li::before { content: ""; position: absolute; top: 11px; left: calc(-50% + 12px); right: calc(50% + 12px); height: 2px; background: var(--neutral-stroke1); }
+  ol.stepper li:first-child::before { display: none; }
+  ol.stepper li.done::before, ol.stepper li.current::before { background: var(--brand-bg); }
+  .dot { position: relative; display: inline-flex; width: 24px; height: 24px; border-radius: 50%; align-items: center; justify-content: center;
+         font-size: 12px; font-weight: 600; border: 2px solid var(--neutral-stroke1); background: var(--neutral-bg1); color: var(--neutral-fg3); }
+  li.done .dot { background: var(--brand-bg); border-color: var(--brand-bg); color: #fff; }
+  li.current .dot { border-color: var(--brand-bg); color: var(--brand-fg); }
+  li.late .dot, li.signalled .dot { background: var(--danger-fg); border-color: var(--danger-fg); color: #fff; }
+  .step { font-size: 12px; line-height: 16px; margin-top: 4px; }
+  li.late .step, li.signalled .step { color: var(--danger-fg); font-weight: 600; }
+  .when, .owner { font-size: 11px; line-height: 14px; color: var(--neutral-fg3); }
+  .owner { font-style: italic; }
+  .late-note { font-size: 11px; line-height: 14px; color: var(--danger-fg); }
+  details { border-top: 1px solid var(--neutral-stroke2); padding-top: 6px; }
+  summary { cursor: pointer; color: var(--brand-fg); font-size: 13px; font-weight: 600; }
+  .updates { margin: 6px 0 0; padding-left: 18px; font-size: 12px; color: var(--neutral-fg2); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th { text-align: left; font-weight: 600; color: var(--neutral-fg2); padding: 8px; border-bottom: 1px solid var(--neutral-stroke1); }
+  td { padding: 8px; border-bottom: 1px solid var(--neutral-stroke2); vertical-align: top; }
+  tr.late td:first-child { border-left: 3px solid var(--danger-fg); }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  button { font: inherit; font-size: 14px; font-weight: 600; border-radius: var(--radius-m); border: 1px solid var(--neutral-stroke1);
+           background: var(--neutral-bg1); color: var(--neutral-fg1); padding: 5px 12px; min-height: 32px; cursor: pointer; }
+  button:hover { background: var(--neutral-bg3); }
+  button.primary { background: var(--brand-bg); border-color: transparent; color: #fff; }
+  button.primary:hover { background: var(--brand-bg-hover); }
+  button:disabled { opacity: .5; cursor: default; }
+  form { display: grid; gap: 8px; padding: 12px; border-radius: var(--radius-l); background: var(--neutral-bg2); border: 1px solid var(--neutral-stroke2); }
+  label { font-size: 12px; font-weight: 600; color: var(--neutral-fg2); display: grid; gap: 4px; }
+  textarea, input, select { font: inherit; font-size: 14px; padding: 5px 10px; min-height: 32px; border-radius: var(--radius-m);
+                            border: 1px solid var(--neutral-stroke1); border-bottom-color: var(--neutral-fg3); background: var(--neutral-bg1); color: var(--neutral-fg1); width: 100%; }
+  textarea { min-height: 64px; resize: vertical; }
+  .toast { margin-top: 12px; padding: 10px 12px; border-radius: var(--radius-l); background: var(--success-bg); border: 1px solid var(--success-stroke); }
+  .toast.error { background: var(--danger-bg); border-color: var(--danger-stroke); }
+  .preview dt { font-size: 12px; color: var(--neutral-fg3); } .preview dd { margin: 0 0 6px; }
+  .foot { margin-top: 16px; font-size: 12px; color: var(--neutral-fg3); }
+  .empty { color: var(--neutral-fg3); padding: 12px 0; }
+  @media (max-width: 420px) { main { padding: 10px; } .grid { grid-template-columns: 1fr; } }
+  @media (prefers-reduced-motion: no-preference) { .card { transition: box-shadow .15s ease; } }
 </style>
 </head>
 <body>
-<main id="app" aria-live="polite"><p class="sub">Chargement du tableau…</p></main>
+<main id="app" aria-live="polite"><p class="caption">Chargement du tableau…</p></main>
 <script>
 (() => {
   "use strict";
   // ------------------------------------------------- pont hôte : MCP Apps (postMessage JSON-RPC), repli OpenAI Apps SDK
   let nextId = 1, hostCaps = {};
-  const state = { data: null, open: null, toast: null, busy: false, draft: null };
+  const state = { data: null, open: null, toast: null, busy: false, draft: null, view: "portfolio" };
   const pending = new Map();
   const send = (msg) => window.parent.postMessage({ jsonrpc: "2.0", ...msg }, "*");
   const request = (method, params) => new Promise((resolve, reject) => {
@@ -137,6 +179,7 @@
     const node = document.createElement(tag);
     for (const [k, v] of Object.entries(attrs)) {
       if (k === "class") node.className = v;
+      else if (k === "style") node.style.cssText = v;  // CSSOM : autorisé par la CSP, contrairement à l'attribut
       else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
       else if (k === "value") node.value = v;
       else if (v !== false && v !== undefined && v !== null) node.setAttribute(k, v === true ? "" : v);
@@ -145,43 +188,47 @@
       node.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
     return node;
   };
-  const ICON = { done: "✓", current: "▶", late: "!", signalled: "!", todo: "" };
+  const ICON = { done: "✓", current: "", late: "!", signalled: "!", todo: "" };
+  const STATE = { done: "terminée", current: "en cours", late: "en retard", signalled: "retard signalé", todo: "à venir" };
+  const TECH = ["account", "hardware", "software", "pc_handover", "charter"];
   const uid = () => (window.crypto && crypto.randomUUID ? crypto.randomUUID() : "k" + Date.now() + Math.random().toString(16).slice(2));
+  const shortDate = (iso) => { if (!iso) return "—"; const [y, m, d] = iso.split("-"); return `${d}/${m}`; };
+  const today = () => (state.data && state.data.today) || new Date().toISOString().slice(0, 10);
 
-  function timeline(a) {
-    return el("ol", { class: "timeline", "aria-label": "Frise d'avancement" },
-      a.milestones.map((m) => el("li", { class: m.state, title: m.note || m.label },
+  function stepper(a) {
+    return el("ol", { class: "stepper", "aria-label": `Frise d'avancement de ${a.name}` },
+      a.milestones.map((m) => el("li", { class: m.state, "aria-label": `${m.label}, ${STATE[m.state] || m.state}, ${m.when}` + (m.owner ? `, responsable ${m.owner}` : "") },
         el("span", { class: "dot", "aria-hidden": "true" }, ICON[m.state] || ""),
         el("div", { class: "step" }, m.label),
         el("div", { class: "when" }, m.when),
         m.owner ? el("div", { class: "owner" }, m.owner) : null,
-        m.note ? el("div", { class: "note" + (m.state === "late" || m.state === "signalled" ? "" : " info") }, m.note) : null)));
+        m.note && (m.state === "late" || m.state === "signalled") ? el("div", { class: "late-note" }, m.note) : null)));
   }
   const cancel = () => el("button", { type: "button", onclick: () => { state.open = null; state.draft = null; render(); } }, "Annuler");
 
   function followForm(a) {
     const key = uid();
-    const text = el("textarea", { maxlength: "300", "aria-label": "Message de relance",
+    const text = el("textarea", { maxlength: "300", id: "follow-" + a.id,
       value: `Pouvez-vous faire le point sur « ${a.currentStep || "les étapes en cours"} » ? Arrivée ${a.countdown}.` });
     return el("form", { onsubmit: (e) => { e.preventDefault(); act("relancer_support",
         { dossier: a.reference, message: text.value, confirme: true, cle: key },
         (r) => `Relance envoyée sur ${r.reference || a.reference}` + (r.technicianNotified ? " : le technicien est prévenu dans Teams." : "."),
         `Relance le support sur ${a.reference} : ${text.value}`); } },
-      el("label", {}, "Message au support (tracé dans le dossier, notification Teams au technicien)", text),
+      el("label", { for: "follow-" + a.id }, "Message au support (tracé dans le dossier, technicien prévenu dans Teams)"), text,
       el("div", { class: "actions" }, el("button", { class: "primary", type: "submit", disabled: state.busy }, "Envoyer la relance"), cancel()));
   }
 
   function delayForm(a) {
     const key = uid();
-    const reason = el("select", { "aria-label": "Motif" },
+    const reason = el("select", { id: "reason-" + a.id },
       (state.data.delayReasons || []).map((r) => el("option", { value: r.code }, r.label)));
-    const note = el("input", { maxlength: "300", placeholder: "Précision (ex. livraison attendue jeudi)" });
+    const note = el("input", { maxlength: "300", id: "note-" + a.id, placeholder: "Ex. livraison attendue jeudi" });
     return el("form", { onsubmit: (e) => { e.preventDefault(); act("signaler_retard",
         { dossier: a.reference, motif: reason.value, precision: note.value, confirme: true, cle: key },
         (r) => `Retard signalé sur « ${r.step || a.currentStep} »` + (r.hrNotified ? " : les RH sont prévenues dans Teams." : "."),
         `Signale un retard sur ${a.reference}, motif ${reason.value}. ${note.value}`); } },
-      el("label", {}, `Étape en cours : ${a.currentStep || "—"}`, reason),
-      el("label", {}, "Précision facultative", note),
+      el("label", { for: "reason-" + a.id }, `Motif du retard · étape en cours : ${a.currentStep || "—"}`), reason,
+      el("label", { for: "note-" + a.id }, "Précision facultative"), note,
       el("div", { class: "actions" }, el("button", { class: "primary", type: "submit", disabled: state.busy }, "Prévenir les RH"), cancel()));
   }
 
@@ -200,15 +247,16 @@
         el("div", { class: "actions" }, el("button", { class: "primary", type: "submit", disabled: state.busy }, "Confirmer la création"),
           el("button", { type: "button", onclick: () => { d.confirm = false; render(); } }, "Modifier")));
     }
-    const cat = el("select", { "aria-label": "Catégorie" }, cats.map((c) => el("option", { value: c.code, selected: c.code === d.category }, c.label)));
-    const title = el("input", { maxlength: "200", value: d.title, placeholder: "Ex. Outlook ne s'ouvre pas" });
-    const desc = el("textarea", { maxlength: "8000", value: d.description, placeholder: "Symptôme, impact, ce que vous avez déjà essayé" });
+    const cat = el("select", { id: "cat" }, cats.map((c) => el("option", { value: c.code, selected: c.code === d.category }, c.label)));
+    const title = el("input", { id: "title", maxlength: "200", value: d.title });
+    const desc = el("textarea", { id: "desc", maxlength: "8000", value: d.description });
     return el("form", { onsubmit: (e) => { e.preventDefault();
         const draft = { key: d.key, category: cat.value, title: title.value.trim(), description: desc.value.trim() };
         draft.confirm = draft.title.length >= 3 && draft.description.length > 0;
         state.toast = draft.confirm ? null : { error: true, text: "Titre (3 caractères minimum) et description requis." };
         state.draft = draft; render(); } },
-      el("label", {}, "Catégorie", cat), el("label", {}, "Titre", title), el("label", {}, "Description", desc),
+      el("label", { for: "cat" }, "Catégorie"), cat, el("label", { for: "title" }, "Titre"), title,
+      el("label", { for: "desc" }, "Description"), desc,
       el("div", { class: "actions" }, el("button", { class: "primary", type: "submit" }, "Vérifier le brouillon"), cancel()));
   }
 
@@ -242,57 +290,101 @@
     render();
   }
 
+  function statusPill(a) {
+    if (a.total > 0 && a.done >= a.total) return el("span", { class: "pill success" }, "Terminé");
+    if (a.late) return el("span", { class: "pill danger" }, "En retard");
+    return el("span", { class: "pill brand" }, "Dans les temps");
+  }
+
   function arrivalCard(a) {
     const can = state.data.can || {};
     const complete = a.total > 0 && a.done >= a.total;
-    const card = el("section", { class: "card" + (a.late ? " late" : ""), "aria-label": `Dossier ${a.reference}` },
-      el("div", { class: "row" },
-        el("span", { class: "title" }, `${a.name} · ${a.reference}`),
-        el("span", { class: "badge" }, `${a.countdown} · ${a.done}/${a.total} étapes`)),
-      el("div", { class: "sub" }, `Arrivée le ${a.arrivalLabel}` + (a.location ? ` · ${a.location}` : "")),
-      el("div", { class: "status " + (a.late ? "late" : "ok") }, a.summary),
-      timeline(a),
-      a.handover ? el("div", { class: "sub" }, `Réunion de remise : ${a.handover}`) : null,
-      a.updates && a.updates.length ? el("ul", { class: "updates" }, a.updates.slice(-2).map((u) => el("li", {}, `${u.at || ""} · ${u.body}`))) : null);
+    const pct = a.total ? Math.round(100 * a.done / a.total) : 0;
+    const card = el("article", { class: "card" + (a.late ? " late" : ""), "aria-label": `Arrivée de ${a.name}, ${a.reference}` },
+      el("div", { class: "row" }, el("span", { class: "name" }, a.name), statusPill(a)),
+      el("div", { class: "caption" }, [a.reference, `arrivée le ${a.arrivalLabel}`, a.countdown, a.department, a.location].filter(Boolean).join(" · ")),
+      el("div", { class: "progress", role: "progressbar", "aria-valuemin": "0", "aria-valuemax": String(a.total || 0),
+        "aria-valuenow": String(a.done || 0), "aria-label": `${a.done} étapes sur ${a.total}` }, el("span", { style: `width:${pct}%` })),
+      a.nextDue ? el("div", { class: "next" }, "Prochaine échéance : ", el("strong", {}, `${a.nextDue.label} · ${shortDate(a.nextDue.date)}`)) :
+        el("div", { class: "next" }, a.summary),
+      stepper(a),
+      a.handover ? el("div", { class: "caption" }, `Réunion de remise : ${a.handover}`) : null);
+    if (a.updates && a.updates.length) card.append(el("details", {}, el("summary", {}, `Derniers échanges (${a.updates.length})`),
+      el("ul", { class: "updates" }, a.updates.map((u) => el("li", {}, `${u.at || ""} · ${u.body}`)))));
     const actions = el("div", { class: "actions" });
-    if (can.follow && !complete) actions.append(el("button", { onclick: () => { state.open = "follow:" + a.id; render(); } }, "📣 Relancer le support"));
-    if (can.delay && !complete) actions.append(el("button", { onclick: () => { state.open = "delay:" + a.id; render(); } }, "⚠️ Signaler un retard"));
+    if (can.follow && !complete) actions.append(el("button", { onclick: () => { state.open = "follow:" + a.id; render(); } }, "Relancer le support"));
+    if (can.delay && !complete) actions.append(el("button", { onclick: () => { state.open = "delay:" + a.id; render(); } }, "Signaler un retard"));
     if (actions.childNodes.length) card.append(actions);
     if (state.open === "follow:" + a.id) card.append(followForm(a));
     if (state.open === "delay:" + a.id) card.append(delayForm(a));
     return card;
   }
 
+  function technicianQueue(arrivals) {
+    const rows = [];
+    for (const a of arrivals) for (const m of a.milestones || [])
+      if (TECH.includes(m.key) && m.state !== "done") rows.push({ a, m });
+    rows.sort((x, y) => ((x.m.state === "late" || x.m.state === "signalled") ? 0 : 1) - ((y.m.state === "late" || y.m.state === "signalled") ? 0 : 1)
+      || String(x.m.due || "9999").localeCompare(String(y.m.due || "9999")));
+    if (!rows.length) return el("p", { class: "empty" }, "Aucune étape technique ouverte.");
+    return el("table", {}, el("caption", { class: "caption", style: "text-align:left;padding:4px 0" }, "Étapes ouvertes de toutes les arrivées, retards en tête puis par échéance"),
+      el("thead", {}, el("tr", {}, ["Échéance", "Arrivée", "Étape", "Responsable", "État"].map((h) => el("th", { scope: "col" }, h)))),
+      el("tbody", {}, rows.map(({ a, m }) => {
+        const late = m.state === "late" || m.state === "signalled";
+        return el("tr", { class: late ? "late" : "" },
+          el("td", {}, shortDate(m.due)), el("td", {}, `${a.name} · ${a.reference}`), el("td", {}, m.label),
+          el("td", {}, m.owner || "—"), el("td", {}, el("span", { class: "pill" + (late ? " danger" : "") }, STATE[m.state] || m.state)));
+      })));
+  }
+
+  function tabs(list) {
+    const bar = el("div", { role: "tablist", "aria-label": "Vues du tableau" });
+    list.forEach(([id, label]) => bar.append(el("button", { role: "tab", id: "tab-" + id, "aria-selected": String(state.view === id),
+      "aria-controls": "panel", tabindex: state.view === id ? "0" : "-1",
+      onclick: () => { state.view = id; render(); },
+      onkeydown: (e) => { const i = list.findIndex((t) => t[0] === id);
+        if (e.key === "ArrowRight" || e.key === "ArrowLeft") { const n = list[(i + (e.key === "ArrowRight" ? 1 : list.length - 1)) % list.length][0];
+          state.view = n; render(); const t = document.getElementById("tab-" + n); if (t) t.focus(); } } }, label)));
+    return bar;
+  }
+
   function render() {
     const root = document.getElementById("app");
     const d = state.data;
     root.replaceChildren();
-    if (!d) { root.append(el("p", { class: "sub" }, "Chargement du tableau…")); return notifySize(); }
-    const arrivals = d.arrivals || [], requests = d.requests || [];
+    if (!d) { root.append(el("p", { class: "caption" }, "Chargement du tableau…")); return notifySize(); }
+    const arrivals = (d.arrivals || []).slice().sort((x, y) => String((x.nextDue || {}).date || x.arrivalDate || "9999").localeCompare(String((y.nextDue || {}).date || y.arrivalDate || "9999")));
+    const requests = d.requests || [];
     const late = arrivals.filter((a) => a.late).length;
-    root.append(el("header", {}, el("h1", {}, d.space || "Onboarding"), el("span", { class: "sub" }, d.user || "")),
-      el("div", { class: "chips" },
-        el("span", { class: "chip" }, d.profile === "collaborator" ? "Mon dossier" : `${arrivals.length} arrivée(s)`),
-        late ? el("span", { class: "chip warn" }, `${late} en retard`) : null,
-        d.profile !== "hr" ? el("span", { class: "chip" }, `${requests.length} demande(s) ouverte(s)`) : null,
-        el("button", { onclick: () => refresh(true), "aria-label": "Actualiser", disabled: state.busy }, "↻ Actualiser")));
+    const week = arrivals.filter((a) => a.arrivalDate && a.arrivalDate >= today() && a.arrivalDate <= new Date(Date.parse(today()) + 7 * 864e5).toISOString().slice(0, 10)).length;
+    root.append(el("header", {}, el("div", {}, el("h1", {}, d.space || "Onboarding"), el("div", { class: "caption" }, d.user || "")),
+      el("button", { onclick: () => refresh(true), disabled: state.busy }, "Actualiser")));
+    root.append(el("div", { class: "kpis" },
+      el("div", { class: "kpi" }, el("b", {}, String(arrivals.length)), el("span", { class: "caption" }, "arrivées en cours")),
+      el("div", { class: "kpi" + (late ? " danger" : "") }, el("b", {}, String(late)), el("span", { class: "caption" }, "en retard")),
+      el("div", { class: "kpi" }, el("b", {}, String(week)), el("span", { class: "caption" }, "arrivent cette semaine")),
+      d.profile === "support" ? el("div", { class: "kpi" }, el("b", {}, String(requests.length)), el("span", { class: "caption" }, "demandes ouvertes")) : null));
+    const views = [["portfolio", "Portefeuille"]];
+    if (d.profile === "support") views.push(["queue", "File technicien"], ["requests", "File support"]);
+    if (d.profile === "collaborator") views.push(["requests", "Mes demandes"]);
+    if (!views.some((v) => v[0] === state.view)) state.view = "portfolio";
+    if (views.length > 1) root.append(tabs(views));
     if (state.toast) root.append(el("div", { class: "toast" + (state.toast.error ? " error" : ""), role: "status" }, state.toast.text));
-    root.append(el("h2", {}, d.profile === "collaborator" ? "Mon arrivée" : "Arrivées"));
-    if (arrivals.length) arrivals.forEach((a) => root.append(arrivalCard(a)));
-    else root.append(el("p", { class: "empty" }, d.profile === "collaborator" ? "Votre dossier d'arrivée n'est pas encore créé." : "Aucune arrivée en cours."));
-    if (d.profile !== "hr") {
-      root.append(el("h2", {}, d.profile === "support" ? "File support" : "Mes demandes"));
-      if (requests.length) root.append(el("div", { class: "list" }, requests.map((r) => el("div", {},
-        el("div", { class: "row" }, el("span", { class: "title" }, `${r.reference} · ${r.title}`), el("span", { class: "badge" }, r.status)),
-        el("div", { class: "sub" }, [r.category, d.profile === "support" ? r.requester : null, r.updated].filter(Boolean).join(" · "))))));
-      else root.append(el("p", { class: "empty" }, "Aucune demande ouverte."));
+    const panel = el("section", { id: "panel", role: views.length > 1 ? "tabpanel" : null, "aria-labelledby": views.length > 1 ? "tab-" + state.view : null });
+    if (state.view === "portfolio") {
+      panel.append(el("h2", {}, "Arrivées"));
+      panel.append(arrivals.length ? el("div", { class: "grid" }, arrivals.map(arrivalCard)) : el("p", { class: "empty" }, "Aucune arrivée en cours."));
+    } else if (state.view === "queue") {
+      panel.append(el("h2", {}, "File technicien"), technicianQueue(arrivals));
+    } else {
+      panel.append(el("h2", {}, d.profile === "support" ? "File support" : "Mes demandes"));
+      panel.append(requests.length ? el("table", {}, el("thead", {}, el("tr", {}, ["Référence", "Titre", "Statut", "Mise à jour"].map((h) => el("th", { scope: "col" }, h)))),
+        el("tbody", {}, requests.map((r) => el("tr", {}, el("td", {}, r.reference), el("td", {}, r.title), el("td", {}, el("span", { class: "pill" }, r.status)), el("td", {}, r.updated || "—")))))
+        : el("p", { class: "empty" }, "Aucune demande ouverte."));
+      if (d.can && d.can.request) panel.append(state.open === "request" ? requestForm()
+        : el("div", { class: "actions" }, el("button", { class: "primary", onclick: () => { state.open = "request"; render(); } }, "Nouvelle demande au support")));
     }
-    if (d.profile === "collaborator" && arrivals.length && !arrivals.every((a) => a.handedOver))
-      root.append(el("p", { class: "sub" }, "Votre poste vous sera remis le jour de votre arrivée : les RH vous proposent le créneau dans Teams, à accepter depuis la conversation. Les demandes au support seront disponibles après la remise."));
-    if (d.can && d.can.request) {
-      if (state.open === "request") root.append(requestForm());
-      else root.append(el("div", { class: "actions" }, el("button", { class: "primary", onclick: () => { state.open = "request"; render(); } }, "➕ Nouvelle demande au support")));
-    }
+    root.append(panel);
     root.append(el("p", { class: "foot" }, "Mêmes données que l'assistant Teams (POC, données fictives). Chaque action est tracée dans le dossier et notifiée dans Teams ; rien n'est modifié sans votre clic."));
     notifySize();
   }
@@ -312,14 +404,14 @@
   });
   request("ui/initialize", {
     protocolVersion: "2026-01-26",
-    appInfo: { name: "tableau-onboarding", version: "1.0.0" },
+    appInfo: { name: "tableau-onboarding", version: "2.0.0" },
     appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
   }).then((init) => {
     hostCaps = (init && init.hostCapabilities) || {};
     applyContext((init && init.hostContext) || {});
     send({ method: "ui/notifications/initialized", params: {} });
   }).catch(() => {
-    if (!state.data) document.getElementById("app").replaceChildren(el("p", { class: "sub" }, "Hôte MCP Apps indisponible."));
+    if (!state.data) document.getElementById("app").replaceChildren(el("p", { class: "caption" }, "Hôte MCP Apps indisponible."));
   });
 })();
 </script>

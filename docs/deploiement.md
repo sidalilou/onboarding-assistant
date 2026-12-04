@@ -94,7 +94,23 @@ Vérifier l'agent avec la sonde intégrée :
 azd ai agent invoke onboarding-assistant --protocol invocations '{"task":"pilot_status"}'
 ```
 
-La réponse doit indiquer `twoProfilePilot: true` et, si le profil RH est configuré, `hrProfile: true`.
+La réponse doit indiquer `twoProfilePilot: true` et, si le profil RH est configuré, `hrProfile: true`, ainsi que
+`orchestrationMode: "agentic"` et `agenticDesks: true` (ADR-007).
+
+Orchestration (variables azd, prises en compte au prochain `azd deploy`) :
+
+| Variable | Valeurs | Effet |
+| --- | --- | --- |
+| `ORCHESTRATION_MODE` | `agentic` (défaut), `legacy` | Agents Harness RH et technicien ; `legacy` revient aux parcours à boutons |
+| `NEWCOMER_SPACE` | `0` (défaut), `1` | Réactive l'espace et les notifications du nouvel arrivant |
+
+Évaluation de l'agent déployé (33 phrases libres, aucune carte cliquée), puis remise à zéro :
+
+```powershell
+azd ai agent invoke onboarding-assistant --protocol invocations '{"task":"agentic_eval","role":"hr"}'
+azd ai agent invoke onboarding-assistant --protocol invocations '{"task":"agentic_eval","role":"technician","seed":false}'
+pwsh tools/reset-demo.ps1
+```
 
 Après chaque `azd deploy`, fermer les sessions restées sur l'ancienne version :
 

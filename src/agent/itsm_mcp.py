@@ -9,8 +9,10 @@ d'un outil MCP `itsm_*` nommé (jamais une route générique). Chaque appel port
   l'en-tête `X-User-Object-Id` que les espaces tirent de l'activité Teams : jamais par le modèle.
 
 Client JSON-RPC minimal (requête `tools/call` sur le transport streamable HTTP sans état) : l'outil MCP de
-Microsoft Agent Framework (`MCPStreamableHTTPTool`) exige `mcp>=2.2`, incompatible avec le SDK du serveur MCP
-dans le même environnement de développement, et sert à exposer des outils au modèle, ce qui n'est pas le cas ici.
+Microsoft Agent Framework (`MCPStreamableHTTPTool`) exposerait les outils `itsm_*` bruts au modèle et ne signe pas
+chaque corps de requête ; il exige en outre `mcp>=2.2`, incompatible avec le SDK du serveur MCP (ADR-007). Le
+modèle n'appelle que les outils par rôle de `agent.agentic.tools`, qui passent par ce transport. Reprise bornée :
+lectures jusqu'à 3 essais (erreur réseau, 502/503/504), écritures seulement si la requête n'a pas pu partir.
 """
 from __future__ import annotations
 
@@ -54,6 +56,13 @@ ROUTES: tuple[tuple[str, re.Pattern[str], str], ...] = tuple(
     ))
 
 
+READ_TOOLS = frozenset({'itsm_session', 'itsm_categories', 'itsm_people', 'itsm_list_tickets', 'itsm_ticket',
+                        'itsm_ready'})
+RETRIES = 3
+BACKOFF = (0.4, 1.2)
+CONNECT_TIMEOUT = 5.0
+
+
 def derive_key(master: bytes) -> bytes:
     """Doit rester identique à `onboarding_mcp.agent_auth.derive_key` (vérifié par les tests)."""
     return hmac.new(master, b'onboarding-mcp-user-header-v1', hashlib.sha256).digest()
@@ -86,22 +95,61 @@ class McpItsmClient:
         self.url, self.path = url, urlsplit(url).path or '/'
         self.key, self._token, self._transport, self.timeout = derive_key(master_key), token, transport, timeout
         self._ids = itertools.count(1)
+        self._shared: httpx.AsyncClient | None = None
+        self._loop: Any = None
+
+    def _client(self) -> tuple[httpx.AsyncClient, bool]:
+        """Client HTTP réutilisé (connexions TLS gardées ouvertes) ; un client par appel si un transport est injecté."""
+        timeout = httpx.Timeout(self.timeout, connect=CONNECT_TIMEOUT)
+        if self._transport is not None:
+            return httpx.AsyncClient(transport=self._transport, timeout=timeout, trust_env=False,
+                                     follow_redirects=False), True
+        loop = asyncio.get_running_loop()
+        if self._shared is None or self._shared.is_closed or self._loop is not loop:
+            self._shared = httpx.AsyncClient(timeout=timeout, trust_env=False, follow_redirects=False,
+                                             limits=httpx.Limits(max_keepalive_connections=8, keepalive_expiry=60))
+            self._loop = loop
+        return self._shared, False
+
+    async def _post(self, oid: str, tool: str, arguments: dict[str, Any]) -> httpx.Response:
+        """POST JSON-RPC avec reprise bornée : lectures sur erreur réseau ou 5xx, écritures seulement si la requête
+        n'a pas pu partir (connexion impossible). Chaque essai porte un en-tête signé neuf (nonce unique)."""
+        read = tool in READ_TOOLS
+        for attempt in range(1, RETRIES + 1):
+            body = json.dumps({'jsonrpc': '2.0', 'id': next(self._ids), 'method': 'tools/call',
+                               'params': {'name': tool, 'arguments': arguments}}, separators=(',', ':')).encode()
+            headers = {'Authorization': f'Bearer {await self._token()}', 'Content-Type': 'application/json',
+                       'Accept': 'application/json, text/event-stream',
+                       HEADER: user_header(self.key, oid, 'POST', self.path, body)}
+            http, owned = self._client()
+            try:
+                response = await http.post(self.url, content=body, headers=headers)
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+                error: Exception = exc
+            except httpx.HTTPError as exc:
+                if not read or attempt == RETRIES:
+                    logger.warning('itsm_mcp_unreachable tool=%s attempt=%d: %s', tool, attempt, type(exc).__name__)
+                    raise ItsmUnavailable(type(exc).__name__) from exc
+                error = exc
+            else:
+                if response.status_code in (502, 503, 504) and read and attempt < RETRIES:
+                    error = ItsmUnavailable(f'http_{response.status_code}')
+                else:
+                    return response
+            finally:
+                if owned:
+                    await http.aclose()
+            if attempt == RETRIES:
+                logger.warning('itsm_mcp_unreachable tool=%s attempt=%d: %s', tool, attempt, type(error).__name__)
+                raise ItsmUnavailable(type(error).__name__) from error
+            logger.info('itsm_mcp_retry tool=%s attempt=%d: %s', tool, attempt, type(error).__name__)
+            await asyncio.sleep(BACKOFF[attempt - 1])
+        raise ItsmUnavailable('unreachable')
 
     async def call(self, oid: str, tool: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if not UUID.match(oid or ''):
             raise ItsmDenied('Identité utilisateur invalide.')
-        body = json.dumps({'jsonrpc': '2.0', 'id': next(self._ids), 'method': 'tools/call',
-                           'params': {'name': tool, 'arguments': arguments}}, separators=(',', ':')).encode()
-        headers = {'Authorization': f'Bearer {await self._token()}', 'Content-Type': 'application/json',
-                   'Accept': 'application/json, text/event-stream',
-                   HEADER: user_header(self.key, oid, 'POST', self.path, body)}
-        try:
-            async with httpx.AsyncClient(transport=self._transport, timeout=self.timeout, trust_env=False,
-                                         follow_redirects=False) as http:
-                response = await http.post(self.url, content=body, headers=headers)
-        except httpx.HTTPError as exc:
-            logger.warning('itsm_mcp_unreachable tool=%s: %s', tool, type(exc).__name__)
-            raise ItsmUnavailable(type(exc).__name__) from exc
+        response = await self._post(oid, tool, arguments)
         if response.status_code != 200:
             logger.warning('itsm_mcp_http_error tool=%s status=%s', tool, response.status_code)
             raise ItsmUnavailable(f'http_{response.status_code}')

@@ -14,8 +14,8 @@
     "full": "Assistant d'accueil des nouveaux arrivants (POC)"
   },
   "description": {
-    "short": "Suivez votre arrivée et obtenez de l'aide pour votre poste.",
-    "full": "Assistant d'accueil des nouveaux arrivants : avancement réel de votre dossier d'arrivée, réponses sourcées, qualification d'une demande avec brouillon à confirmer, suivi de vos demandes et créneau proposé pour la remise de votre poste de travail. Données de démonstration uniquement (POC)."
+    "short": "Préparez les arrivées entre RH et support, en langage naturel.",
+    "full": "Assistant d'onboarding pour les RH et le support : déclaration d'une ou plusieurs arrivées, suivi du portefeuille et des retards, compte simulé et transmission sécurisée des identifiants, préparation du poste selon le service, réunion de remise organisée avec le technicien. Toute écriture est présentée sur une carte à confirmer. Données de démonstration uniquement (POC)."
   },
   "icons": {
     "color": "color.png",
@@ -25,32 +25,36 @@
   "bots": [
     {
       "botId": "${{BOT_ID}}",
-      "scopes": ["personal"],
+      "scopes": [
+        "personal"
+      ],
       "supportsFiles": false,
       "isNotificationOnly": false,
       "commandLists": [
         {
-          "scopes": ["personal"],
+          "scopes": [
+            "personal"
+          ],
           "commands": [
             {
-              "title": "Où en est mon arrivée ?",
-              "description": "Affiche l'avancement réel de votre dossier et la prochaine étape."
+              "title": "Où en sont mes arrivées ?",
+              "description": "Portefeuille des arrivées, retards et prochaines actions (RH)."
             },
             {
-              "title": "Que dois-je préparer ?",
-              "description": "Liste ce qu'il faut préparer pour le premier jour, avec les sources."
+              "title": "Déclarer des arrivées",
+              "description": "Ex. Déclare Jordan Martin le 5/01 en Comptabilité et Inès Diallo le 12/01 au Support."
             },
             {
-              "title": "J'ai besoin d'aide",
-              "description": "Décrivez votre besoin : un brouillon de demande vous sera proposé."
+              "title": "Envoyer les identifiants",
+              "description": "Compte simulé puis Temporary Access Pass envoyé au manager, après confirmation."
             },
             {
-              "title": "Suivre ma demande",
-              "description": "Affiche le statut de vos demandes en cours."
+              "title": "Ma file de préparation",
+              "description": "Étapes techniques de toutes les arrivées, triées par échéance (support)."
             },
             {
-              "title": "Remise de mon PC",
-              "description": "Affiche le créneau proposé pour la remise de votre poste."
+              "title": "À préparer cette semaine",
+              "description": "Poste, logiciels et stock selon le service de chaque arrivée."
             }
           ]
         }
@@ -65,6 +69,9 @@
       }
     ]
   },
-  "permissions": ["identity", "messageTeamMembers"],
+  "permissions": [
+    "identity",
+    "messageTeamMembers"
+  ],
   "validDomains": []
 }

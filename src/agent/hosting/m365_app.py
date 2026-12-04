@@ -95,6 +95,17 @@ def card_action_data(activity: Any) -> dict[str, Any] | None:
     return None
 
 
+NEWCOMER_CLOSED = ('Cet assistant accompagne les RH et le support pendant l’onboarding. Les informations utiles vous '
+                   'sont transmises par votre manager ou les RH.')
+
+
+def typing_activity() -> Any:
+    """Indicateur de saisie : une Activity (un dictionnaire n'est pas accepté par send_activity)."""
+    from microsoft_agents.activity import Activity, ActivityTypes
+
+    return Activity(type=ActivityTypes.typing)
+
+
 class TurnSink:
     """`ReplySink` au-dessus d'un `TurnContext`."""
 
@@ -107,7 +118,7 @@ class TurnSink:
         if self.stream is not None:
             await _maybe_await(self.stream.queue_informative_update(text))
         else:
-            await _maybe_await(self.context.send_activity({"type": "typing"}))
+            await _maybe_await(self.context.send_activity(typing_activity()))
 
     async def chunk(self, text: str) -> None:
         if self.stream is not None:
@@ -147,6 +158,7 @@ def reply_activity(reply: Reply) -> Any:
 def register_handlers(
     app: Any, assistant: OnboardingAssistant, expected_tenant_id: str | None = None, pre_turn: Any = None,
     *, calendar_writer_factory: Any = None, technician: Any = None, trusted_activity: Any = None, hr: Any = None,
+    newcomer_space: bool = True,
 ) -> Any:
     """Enregistre les handlers sur une `AgentApplication` existante (ex. `host.agent_app`)."""
     # Espaces déterministes (technicien, RH) : un compte Teams = un espace, choisi par l'OID vérifié.
@@ -228,7 +240,7 @@ def register_handlers(
             except Exception:  # noqa: BLE001 — le proactif ne doit jamais bloquer la réponse
                 logger.warning("desk_remember_failed")
             # Indicateur de saisie pendant une recherche Work IQ (une vingtaine de secondes).
-            desk.progress = lambda: context.send_activity({"type": "typing"})
+            desk.progress = lambda: context.send_activity(typing_activity())
             reply = await desk.turn(identity, None if install else data,
                                     None if install else plain_text(_get(context.activity, 'text')))
             await TurnSink(context).send(reply)
@@ -247,6 +259,9 @@ def register_handlers(
     async def on_message(context: Any, _state: Any) -> None:
         identity = await safe_identity(context)
         if identity is None or await technician_turn(context, identity):
+            return
+        if not newcomer_space:
+            await context.send_activity(NEWCOMER_CLOSED)
             return
         await prepare()
         if is_personal(context.activity):
@@ -276,7 +291,10 @@ def register_handlers(
             data = None
         if data is not None:
             identity = await safe_identity(context)
-            if identity is not None and not await technician_turn(context, identity):
+            handled = identity is None or await technician_turn(context, identity)
+            if not handled and not newcomer_space:
+                await context.send_activity(NEWCOMER_CLOSED)
+            elif not handled:
                 await prepare()
                 await dispatch_card(context, identity, data, TurnSink(context))
                 drain = getattr(assistant, 'drain', None)
@@ -298,7 +316,7 @@ def register_handlers(
             if now - install_screens.get(identity.object_id, float('-inf')) < 60:
                 return
             install_screens[identity.object_id] = now
-        if await technician_turn(context, identity, install=True):
+        if await technician_turn(context, identity, install=True) or not newcomer_space:
             return
         if (_get(context.activity, 'channel_id') or _get(context.activity, 'channelId')) == COPILOT_CHANNEL:
             # Ouverture d'un fil Copilot : pas d'accueil ni de référence proactive (le push reste dans Teams).

@@ -15,6 +15,7 @@ import logging
 import os
 from typing import Any
 
+from ..agentic import newcomer_space_enabled, orchestration_mode
 from ..app import build_assistant
 from ..config import Settings
 from ..demo import DemoCase
@@ -28,7 +29,8 @@ CLIENT_ID_KEY = "CONNECTIONS__SERVICE_CONNECTION__SETTINGS__CLIENTID"
 
 
 INVOCATION_TASKS = ("onboarding_sweep", "demo_advance", "pilot_status", "pilot_reset", "knowledge_probe",
-                    "workiq_probe", "workiq_ask_probe", "model_probe", "copilot_bridge", "itsm_e2e")
+                    "workiq_probe", "workiq_ask_probe", "model_probe", "copilot_bridge", "itsm_e2e",
+                    "agentic_eval")
 
 
 def probe_knowledge(knowledge: Any, query: str) -> dict[str, Any]:
@@ -68,6 +70,10 @@ async def reset_pilot(holder: dict[str, Any]) -> dict[str, Any]:
                 await conversations.delete(desk._card_key(slot))
     if holder.get("hr") is not None:
         await holder["hr"].forget_alerts()
+    desk_agent = holder.get("desk_agent")
+    for desk in (holder.get("technician"), holder.get("hr")):
+        if desk is not None and desk_agent is not None:
+            await desk_agent.forget(desk.owner)
     return {"caseRemoved": removed, "followUpsReset": len(profiles.employees)}
 
 
@@ -172,6 +178,9 @@ def make_invocations_handler(holder: dict[str, Any], settings: Settings):  # noq
                                  "hrProfile": holder.get("hr") is not None,
                                  "copilotBridge": holder.get("bridge") is not None,
                                  "itsmMode": holder.get("itsm_mode"),
+                                 "orchestrationMode": orchestration_mode(),
+                                 "agenticDesks": holder.get("desk_agent") is not None,
+                                 "newcomerSpace": newcomer_space_enabled(),
                                  "workiqMode": workiq_mode(),
                                  "workiqDirect": getattr(holder.get("bridge"), "workiq_tokens", None) is not None})
         if task == "model_probe":
@@ -229,6 +238,24 @@ def make_invocations_handler(holder: dict[str, Any], settings: Settings):  # noq
                                     status_code=500)
             logger.info("invocation task=%s ok=%s", task, result["ok"])
             return JSONResponse({"task": task, "result": result})
+        if task == "agentic_eval":
+            from ..agentic.evaluation import run_eval
+
+            if holder.get("desk_agent") is None:
+                return JSONResponse({"task": task, "error": "agentic_disabled"}, status_code=400)
+            role = payload.get("role") if payload.get("role") in ("hr", "technician") else None
+            try:
+                # Tours réels des espaces (modèle, outils, ITSM) ; aucune carte n'est cliquée. Remettre la démo à
+                # zéro ensuite (`pilot_reset`) : les dossiers fictifs de l'évaluation restent sinon visibles.
+                result = await run_eval(holder.get("hr"), holder.get("technician"), holder["profiles"], role=role,
+                                        offset=int(payload.get("offset") or 0), limit=int(payload.get("limit") or 40),
+                                        seed_fixtures=payload.get("seed") is not False)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("invocation_failed task=%s", task)
+                return JSONResponse({"task": task, "error": type(exc).__name__, "detail": str(exc)[:200]},
+                                    status_code=500)
+            logger.info("invocation task=%s summary=%s", task, result["summary"])
+            return JSONResponse({"task": task, "result": result})
         if task == "knowledge_probe":
             import asyncio
 
@@ -259,12 +286,17 @@ def make_invocations_handler(holder: dict[str, Any], settings: Settings):  # noq
                     # J-7 : l'automatisation de l'annuaire crée le compte (simulée), avant le point au nouvel arrivant.
                     automation = await holder["technician"].automation_sweep(holder.get("send"))
                     await holder["technician"].drain()
-                result = await holder["assistant"].run_sweep(make_notifier(holder["host"]))
+                result = await holder["assistant"].run_sweep(make_notifier(holder["host"])) if newcomer_space_enabled() \
+                    else {"newcomerSpace": False}
                 if automation is not None:
                     result = {**result, "automation": automation}
                 if holder.get("hr") is not None:
                     # Échéances dépassées sur les arrivées déclarées par les RH : une alerte par étape.
                     result = {**result, "hr": await holder["hr"].sweep(holder["send"])}
+                for desk in (holder.get("technician"), holder.get("hr")):
+                    if desk is not None and desk.agent is not None:
+                        # Synthèse quotidienne proactive (une fois par jour ouvré, après 8 h).
+                        result = {**result, f"digest_{desk.ROLE}": await desk.digest(holder["send"])}
         except Exception as exc:  # noqa: BLE001
             logger.exception("invocation_failed task=%s", task)
             return JSONResponse({"task": task, "error": type(exc).__name__}, status_code=500)
@@ -341,9 +373,22 @@ def build_host(settings: Settings | None = None) -> Any:
     assistant.employee_profiles = profiles
     # Pilote : sans poste avant la remise, le nouvel arrivant ne reçoit que l'accueil et le créneau de remise.
     assistant.workstation_gate = bool(profiles)
-    if technician is not None:
+    newcomer = newcomer_space_enabled()
+    if technician is not None and orchestration_mode() == 'agentic':
+        new_client = getattr(assistant.orchestrator, 'new_chat_client', None)
+        if new_client is not None:
+            from ..agentic.harness import DeskAgent
+
+            # Un agent Harness par profil (RH, technicien), outils filtrés par rôle, skills du profil.
+            desk_agent = DeskAgent(new_client, conversations, knowledge=assistant.knowledge)
+            for desk in (technician, hr):
+                if desk is not None:
+                    desk.agent = desk_agent
+            holder['desk_agent'] = desk_agent
+    if technician is not None and newcomer:
         # Notification quasi immédiate ; la routine reste le filet de sécurité idempotent.
         technician.on_change = lambda: assistant.notify_user(profiles.newcomer, make_notifier(host))
+    if technician is not None:
         # Réinitialisation de démo depuis l'écran du technicien (même effet que l'invocation `reset_pilot`).
         technician.on_reset = lambda: reset_pilot(holder)
         # Déclaration d'arrivée en langage naturel : le modèle complète seulement les champs non reconnus.
@@ -392,7 +437,7 @@ def build_host(settings: Settings | None = None) -> Any:
     holder["calendar_writer"] = writer_factory is not None
     register_handlers(app, assistant, settings.expected_tenant_id, pre_turn=demo.sync if demo else None,
                       technician=technician, trusted_activity=hosted_activity,
-                      calendar_writer_factory=writer_factory, hr=hr)
+                      calendar_writer_factory=writer_factory, hr=hr, newcomer_space=newcomer)
     bridge = None
     if profiles and bridge_key:
         from ..copilot_bridge import CopilotBridge
@@ -612,6 +657,9 @@ def main() -> None:
     if os.environ.get("EMBEDDED_MOCK_API", "").strip() == "1" and pilot_profiles(settings) is None:
         start_embedded_mock_api(settings.ticketing_api_base_url)
     host = build_host(settings)
+    from ..telemetry import install_safe_attributes
+
+    install_safe_attributes()
     port = os.environ.get("PORT")
     host.run(host="0.0.0.0", port=int(port) if port else None)
 

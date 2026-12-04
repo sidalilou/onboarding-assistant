@@ -111,6 +111,11 @@ def install_card(lines: list[str]) -> dict[str, Any]:
 
 class TechnicianDesk:
     # Paramètres d'espace : le bureau RH en hérite avec ses propres actions et libellés.
+    ROLE = 'technician'
+    STARTERS = (('📋 Ma file de préparation', 'Qu’est-ce qui est en retard cette semaine et que dois-je préparer ?'),
+                ('🖥️ Préparer un poste', 'Que dois-je préparer pour la prochaine arrivée ? Vérifie le stock.'),
+                ('✅ Valider une étape', 'Je veux valider la préparation du matériel de la prochaine arrivée.'),
+                ('🎫 File support', 'Quelles demandes de support sont ouvertes ?'))
     ACTION, HOME, QUEUE, DOSSIER = ACTION, HOME, QUEUE, DOSSIER
     PLAN, PLAN_PICK, PLAN_SEND, INVITE = PLAN, PLAN_PICK, PLAN_SEND, INVITE
     PLAN_TITLE, PLAN_WHAT, PLAN_KEY = '📅 Proposer la réunion de remise du PC', 'la réunion de remise du PC', 'handover'
@@ -156,6 +161,9 @@ class TechnicianDesk:
         self.on_event = None
         # Fourni par l'hôte pour le tour en cours : indicateur de saisie pendant une recherche Work IQ (~20 s).
         self.progress = None
+        # Orchestration agentique (ORCHESTRATION_MODE=agentic) : agent Harness du profil ; None = parcours historique.
+        self.agent = None
+        self._approvals = None
         self._changed = False
         self._events: list[dict[str, Any]] = []
         self._pending: set[asyncio.Task] = set()
@@ -513,6 +521,19 @@ class TechnicianDesk:
         (await http.post(f'/api/tickets/{case_id}/comments', params={'support': 'true'}, json={
             'body': f'{AUTOMATION_MARK} (J-{ACCOUNT_DAYS}, simulation de démo : aucun compte réel).',
             'internal': False})).raise_for_status()
+        if self.agent is not None:
+            # Annuaire simulé : identifiant, groupes et licences du profil, tracés dans le dossier (jamais de secret).
+            from .agentic.catalog import account_comment, account_from_comments, profile_for, upn_for
+            from .agentic.portfolio import Portfolio, name_of
+
+            current = await Portfolio(http, True).detail(case_id)
+            taken = {a['upn'] for d in await Portfolio(http, True).details()
+                     if (a := account_from_comments(d.get('comments') or []))}
+            onboarding = current.get('onboarding') or {}
+            upn = upn_for(name_of({**current['ticket'], 'onboarding': onboarding}), taken)
+            (await http.post(f'/api/tickets/{case_id}/comments', params={'support': 'true'}, json={
+                'body': account_comment(upn, profile_for(onboarding.get('department'))),
+                'internal': False})).raise_for_status()
         detail = await self._detail(http, case_id)
         task = next((t for t in (detail or {}).get('tasks') or [] if t['id'] == task_id), None)
         if task is None or task['status'] != 'done':
@@ -606,6 +627,12 @@ class TechnicianDesk:
             }[kind]
             open_action = {'type': 'Action.Submit', 'title': 'Ouvrir le dossier',
                            'data': {'action': DOSSIER, 'ticketId': ticket_id}}
+        if self._plain():
+            hint = {'request': 'Demandez-moi « détaille la demande ' + str(reference) + ' ».',
+                    'account': f'Demandez-moi « que dois-je préparer pour {name} ? ».'}.get(
+                kind, f'Demandez-moi « où en est {name} ? » ou « ma file de préparation ».')
+            await send(self.owner, Reply(f'{lead}\n\n{hint}'))
+            return
         await send(self.owner, Reply(lead, [{'type': 'AdaptiveCard', 'version': '1.4', 'body': [
             text('Espace technicien · notification', weight='Bolder', size='Small', isSubtle=True), text(lead)],
             'actions': [open_action, {'type': 'Action.Submit', 'title': 'Tableau de bord',
@@ -1118,6 +1145,76 @@ class TechnicianDesk:
                          {'type': 'Action.Submit', 'title': 'Retour à la file', 'data': {'action': QUEUE}},
                          {'type': 'Action.Submit', 'title': 'Accueil', 'data': {'action': HOME}}]}])
 
+    # ------------------------------------------------------------ orchestration agentique
+    def welcome(self, identity: UserIdentity, lead: str = '') -> Reply:
+        """Démarrage : quelques prompts cliquables, ensuite tout se fait en langage naturel."""
+        first = (identity.name or '').split(' ')[0]
+        title = f'Bonjour {first} !' if first else 'Bonjour !'
+        body = [{'type': 'TextBlock', 'text': title, 'weight': 'Bolder', 'size': 'Medium', 'wrap': True},
+                {'type': 'TextBlock', 'wrap': True, 'text': lead or self.WELCOME},
+                {'type': 'TextBlock', 'wrap': True, 'isSubtle': True, 'size': 'Small',
+                 'text': 'Écrivez librement ; toute écriture vous est d’abord présentée sur une carte à confirmer.'}]
+        actions = [{'type': 'Action.Submit', 'title': title_, 'data': {
+            'action': 'agentic_prompt', 'prompt': prompt, 'msteams': {'type': 'imBack', 'value': prompt}}}
+            for title_, prompt in self.STARTERS]
+        return Reply(f'{title} {lead or self.WELCOME}', [{'type': 'AdaptiveCard', 'version': '1.5', 'body': body,
+                                                          'actions': actions}])
+
+    WELCOME = ('Je prépare avec vous les arrivées : file des préparations triée par échéance, poste selon le '
+               'service et stock, procédures, validation des étapes, retards à signaler aux RH.')
+    GREETINGS = re.compile(r'^\s*(bonjour|salut|hello|aide|help|menu|d[ée]marrer|start)\s*[.!?]*\s*$',
+                           re.I)
+
+    async def _agentic(self, http: httpx.AsyncClient, me: dict[str, Any], identity: UserIdentity, data,
+                       text: str | None) -> Reply | None:
+        """Tour agentique ; None = laisser la main au parcours historique (anciennes cartes, réinitialisation)."""
+        from .agentic.approvals import CANCEL, CONFIRM, Approvals
+
+        if self._approvals is None:
+            self._approvals = Approvals(self, self.ROLE)
+        if isinstance(data, dict):
+            action = data.get('action')
+            if action == CONFIRM:
+                try:
+                    return await self._approvals.execute(http, me, identity, data)
+                except httpx.HTTPStatusError as exc:
+                    logger.warning('agentic_write_http_%s', exc.response.status_code)
+                    if exc.response.status_code == 409:
+                        return Reply('Le dossier a changé entre-temps : rien n’a été modifié. Redemandez l’action '
+                                     'pour obtenir une carte à jour.')
+                    return Reply('Le ticketing a refusé l’écriture : rien n’a été modifié.')
+            if action == CANCEL:
+                return await self._approvals.cancel(data.get('token'))
+            if action == 'agentic_prompt' and isinstance(data.get('prompt'), str):
+                text = data['prompt'][:500]
+            else:
+                return None
+        text = (text or '').strip()
+        if RESET_WORDS.search(text):
+            return None
+        if not text or self.GREETINGS.match(text):
+            return self.welcome(identity)
+        reply, _ = await self.agent.turn(self, self.ROLE, http, identity, text, typing=self.progress)
+        return reply
+
+    def _plain(self) -> bool:
+        """Notifications en texte riche (mode agentique) plutôt qu'en cartes de navigation."""
+        return self.agent is not None
+
+    async def digest(self, send) -> bool:
+        """Synthèse quotidienne proactive (une fois par jour, après 8 h) : arrivées, retards, actions à faire."""
+        from .agentic.digest import build_digest
+
+        now = datetime.now(PARIS)
+        if not self.owner or now.hour < 8 or now.weekday() >= 5:
+            return False
+        if not await self.cards.set_if_absent(f'digest:{self.profiles.tenant}:{self.owner}:{now.date()}', {'at': time.time()}):
+            return False
+        async with self._client() as http:
+            text = await build_digest(http, self.ROLE, now.date())
+        await send(self.owner, Reply(text))
+        return True
+
     def _parse(self, data) -> tuple[str, dict[str, str], bool] | None:
         if (not isinstance(data, dict) or data.get('action') != self.ACTION or not isinstance(data.get('handle'), str)
                 or not re.fullmatch('[0-3][0-9a-f]{40}', data['handle']) or data.get('simulate', SIMULATE) != SIMULATE):
@@ -1152,6 +1249,10 @@ class TechnicianDesk:
                     return Reply('Compte ticketing technicien non autorisé.')
                 if not (isinstance(data, dict) and data.get('action')):
                     data = None
+                if self.agent is not None:
+                    reply = await self._agentic(http, me, identity, data, text)
+                    if reply is not None:
+                        return reply
                 if data is None:
                     text = text or ''
                     if RESET_WORDS.search(text):

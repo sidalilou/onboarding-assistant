@@ -66,6 +66,13 @@ class AgentFrameworkOrchestrator:
             )
         return self._chat_client
 
+    def new_chat_client(self) -> Any:
+        """Client dédié (espaces RH et technicien) : sa configuration de boucle d'outils lui est propre."""
+        from agent_framework_openai import OpenAIChatClient
+
+        return OpenAIChatClient(model=self.deployment_name, azure_endpoint=account_endpoint(self.project_endpoint),
+                                credential=self._get_credential())
+
     async def extract_arrival(self, text: str) -> dict[str, Any]:
         """Champs d'une déclaration d'arrivée en JSON ; l'appelant revalide tout et fait confirmer un aperçu."""
         from datetime import date

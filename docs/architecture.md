@@ -21,16 +21,60 @@ flowchart LR
 | --- | --- | --- |
 | Hébergement agent | Foundry **hosted agent**, Python, protocole **Activity natif** | ADR-001 |
 | Canal | Publication Foundry → Teams / M365 Copilot (Bot Service + app Entra + manifeste gérés) | ADR-001 |
-| Orchestration | **Microsoft Agent Framework** (outils = opérations collaborateur de l'API) | ADR-001 |
+| Orchestration | **Microsoft Agent Framework**, Harness Agent par profil (RH, technicien), Agent Skills, outils filtrés par rôle, écritures soumises à approbation (carte). `ORCHESTRATION_MODE=legacy` : parcours déterministes historiques | ADR-001, ADR-007 |
 | Handlers | M365 Agents SDK : `on_message` (streaming), `on_card_action` (confirmation), installation (référence de conversation) | ADR-001 |
 | Identité | Identité d'agent Entra + `aadObjectId` de l'activité, transmis au microservice MCP dans un en-tête signé ; rôle déterminé par le ticketing | ADR-002, ADR-006 |
 | Réseau / API | Microservice MCP (ACA), passerelle unique vers l'ITSM : adaptateur bouchon aujourd'hui, outil ITSM cible ensuite. APIM reste l'alternative (ADR-003/004) | ADR-006 |
 | Connaissances | Pilote : 12 pages « Support IT » (`knowledge/`) indexées par `tools/index_knowledge.py` dans AI Search (niveau gratuit, analyseur français, accès RBAC de l'identité de l'agent). Les résultats sans terme commun avec la question sont écartés ; repli sur la base locale validée en cas de panne. Cible : site SharePoint « Support IT » indexé via Foundry IQ (indexeur SharePoint → AI Search), avec les mêmes citations | pilote déployé |
 | Déclencheurs | Foundry Routines (GA) pour l'accueil proactif, règle anti-doublon | à valider |
 | Canal Copilot (MCP app) | Agent déclaratif Microsoft 365 Copilot → serveur MCP sur ACA (OAuth Entra délégué). Le tableau interactif `ui://onboarding/tableau.html` lit le même ticketing que Teams, dans le microservice ; les actions confirmées sont notifiées dans Teams par le pont `copilot_bridge` (identité managée et HMAC) | pilote déployé |
-| Profils du pilote | RH (déclaration, frise, relance, accueil Work IQ), technicien (étapes, retards, file), nouvel arrivant | pilote déployé |
+| Profils du pilote | RH (portefeuille multi-arrivées, déclaration par lot, compte simulé et identifiants, réunion de remise, relances, pack d'accueil) et technicien (file des préparations, poste et stock, validations, retards). Espace du nouvel arrivant désactivé par défaut (`NEWCOMER_SPACE`) | pilote déployé |
 | Work IQ | Agenda (créneaux, invitation) et recherche Microsoft 365 (`ask`) avec les droits délégués de la personne. `WORKIQ_MODE=toolbox` (défaut) : toolboxes Foundry OAuth. `WORKIQ_MODE=direct` : appel MCP depuis le code de l'agent avec le jeton délégué de l'utilisateur (voir ci-dessous) | toolbox : pilote déployé ; direct : à valider dans Teams |
 | Function calling Work IQ | Espaces technicien et RH : les questions libres sont traitées par le modèle avec trois fonctions Agent Framework (`search_microsoft365`, `find_meeting_times`, `propose_event`). Aucune fonction n'écrit : `propose_event` produit une carte que la personne confirme. Aucun outil Work IQ pour le nouvel arrivant au-delà de « Bloquer dans mon agenda » | actif par défaut en mode direct (`WORKIQ_FUNCTIONS`) |
+
+## Orchestration agentique RH ↔ technicien (ADR-007)
+
+```mermaid
+flowchart TB
+  T[Teams / M365 Copilot<br/>texte libre ou prompt de démarrage] -->|activité vérifiée<br/>OID + tenant| D{Espace du profil}
+  D -->|RH| HR[Agent Harness RH]
+  D -->|technicien| TE[Agent Harness technicien]
+  subgraph H[create_harness_agent · boucle d'outils · compaction · télémétrie]
+    HR & TE --> G[Middleware RoleGuard<br/>outils du rôle seulement]
+    G --> R[Outils de lecture<br/>portefeuille · dossier · journal · poste et stock<br/>file technicien · file support · docs · Work IQ]
+    G --> S[Agent Skills SKILL.md<br/>règles RH · identifiants · poste · procédures · qualification]
+    HR & TE -. approval_mode=always_require .-> W[Demande d'approbation<br/>déclarer · compte · identifiants · remise<br/>relance · validation · retard · invitation · e-mail]
+  end
+  W --> C[Carte de confirmation<br/>aperçu revalidé · jeton unique · 15 min]
+  C -->|clic « Confirmer »| X[Exécution par le code<br/>clé d'idempotence]
+  R & X -->|McpItsmTransport<br/>reprise bornée| M[Passerelle ITSM MCP]
+  X -->|droits délégués| WIQ[Work IQ<br/>e-mail · invitation]
+  X -->|événement| N[Notification texte<br/>à l'autre profil]
+```
+
+- Code : `src/agent/agentic/` (`harness.py` agents, `tools.py` outils par rôle, `approvals.py` cartes et
+  exécution, `portfolio.py` lecture multi-arrivées, `catalog.py` profils, stock, annuaire simulé et TAP,
+  `digest.py` synthèse quotidienne, `evaluation.py` scénarios, `skills/` fichiers SKILL.md).
+- Garde-fous appliqués par le code : identité issue de l'activité vérifiée ; outils filtrés par rôle (aucun outil
+  de validation pour les RH, notes internes réservées au technicien) ; aucune écriture sans clic ; créneau
+  « proposé » jusqu'à l'accord de l'arrivant enregistré par les RH ; Temporary Access Pass jamais affiché, stocké
+  ni journalisé.
+- Démarrage : « bonjour » affiche quatre prompts cliquables (aucun appel au modèle) ; tout le reste est du texte
+  libre. Les notifications entre profils sont du texte riche.
+- Proactif : la routine crée les comptes à J-7, alerte les RH des échéances dépassées et envoie une synthèse
+  quotidienne à chaque profil.
+
+### Tableau Copilot (MCP app)
+
+Le widget `mcp-server/onboarding_mcp/web/tableau.html` suit Fluent 2 (jetons de couleur, Segoe UI, thème clair ou
+sombre de l'hôte) : indicateurs, portefeuille en cartes (statut, échéance la plus proche, frise horizontale avec
+responsables et retards en rouge), file technicien triée par échéance, file support ; actions en brouillon puis
+confirmation ; navigation clavier, focus visible, rôles ARIA ; aucune ressource externe. Aperçu local :
+`tools/widget-preview.html`.
+
+| Avant | Après (RH, clair) | Après (technicien, sombre) |
+| --- | --- | --- |
+| ![Avant](architecture/widget-avant.png) | ![Après RH](architecture/widget-apres-rh.png) | ![Après technicien](architecture/widget-apres-technicien-sombre.png) |
 
 ## Architecture entreprise (landing zone du client)
 

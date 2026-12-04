@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   Appelle la tâche d'invocation hébergée `pilot_reset` de l'agent :
-  - supprime le dossier pilote persisté (retour à « aucune arrivée déclarée ») ;
+  - supprime toutes les arrivées et demandes de démonstration persistées (retour à « aucune arrivée déclarée ») ;
   - réarme l'accueil et le suivi proactif des collaborateurs pilotes ;
   - invalide les cartes technicien déjà affichées.
   Les références de conversation Teams sont conservées : inutile de réinstaller l'application.
@@ -51,4 +51,4 @@ if ($RestartMcp) {
         Write-Host "Révision MCP redémarrée : $rev"
     }
 }
-Write-Host "Prêt : côté RH, « bonjour » puis « Déclarer l'arrivée de Camille (démo) »."
+Write-Host "Prêt : côté RH, « bonjour » puis une phrase libre, par exemple « Déclare l'arrivée de Jordan Martin le 5 janvier en Comptabilité »."
