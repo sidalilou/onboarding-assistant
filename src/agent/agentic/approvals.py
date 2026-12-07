@@ -166,7 +166,7 @@ class Approvals:
         lines = '\n'.join(f"- **{p['name']}** · {r['reference']} · arrivée le {long_date(p['arrivalDate'])}"
                           for p, r in created)
         return Reply(f'Arrivée(s) déclarée(s) dans l’ITSM :\n{lines}\n\nLe technicien est prévenu ; le compte sera '
-                     'créé par l’automatisation à J-7 (ou dès maintenant si vous me demandez de le simuler).')
+                     'créé par l’automatisation à J-7.')
 
     # --------------------------------------------- compte simulé (Entra)
     async def prepare_account(self, http: httpx.AsyncClient, detail: dict[str, Any]) -> Reply:

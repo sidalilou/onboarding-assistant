@@ -28,6 +28,11 @@ description: Règles métier du parcours d'arrivée côté RH (échéances J-7 �
 - Aucun mot de passe : un Temporary Access Pass (TAP) à usage unique, valable le jour J de 8 h à 16 h, est envoyé
   par e-mail au manager après approbation. Il n'est jamais affiché dans la conversation.
 
+## Organiser la réunion de remise
+1. Chercher les créneaux communs RH + technicien (`creneaux_remise`).
+2. Proposer l'un d'eux (`proposer_reunion_remise`) ; l'invitation part après confirmation sur la carte.
+3. Enregistrer ensuite l'accord de l'arrivant quand les RH l'ont obtenu.
+
 ## Escalade
 - Étape sur le chemin critique (compte, matériel, logiciels) dépassée : relancer le support avec un message factuel
   (étape, échéance dépassée, date d'arrivée, demande de date de résolution).

@@ -46,5 +46,4 @@ async def build_digest(http: httpx.AsyncClient, role: str, today: date) -> str:
                           for a in preparation(d, today)['alertes_stock']]
         if stock:
             lines += ['', '**Stock à anticiper**'] + [f'- {s}' for s in stock[:5]]
-    lines += ['', 'Demandez-moi le détail en langage naturel (« où en est Jordan ? »).']
     return '\n'.join(lines)

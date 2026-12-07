@@ -46,12 +46,11 @@ PHONE_NOTE = 'accord obtenu par téléphone'
 
 class HRDesk(TechnicianDesk):
     ROLE = 'hr'
-    STARTERS = (('➕ Déclarer des arrivées', 'Déclare l’arrivée de Jordan Martin le 5 janvier en Comptabilité, site '
-                                            'Saint-Denis, et d’Inès Diallo le 12 janvier au Support.'),
-                ('📊 Mes arrivées', 'Où en sont mes arrivées ? Qui est en retard ?'),
-                ('🔐 Compte et identifiants', 'Simule la création du compte de Jordan puis prépare l’envoi de ses '
-                                             'identifiants à son manager.'),
-                ('📅 Réunion de remise', 'Propose-moi une réunion de remise du PC avec le technicien pour Jordan.'))
+    # Démarreurs neutres : aucun nom imposé, l'agent demande ce qui lui manque.
+    STARTERS = (('➕ Déclarer une arrivée', 'Je veux déclarer une nouvelle arrivée.'),
+                ('📊 Mes arrivées', 'Où en sont mes arrivées ?'),
+                ('🔐 Compte et identifiants', 'Je veux faire créer un compte et transmettre les identifiants.'),
+                ('📅 Réunion de remise', 'Je veux organiser une réunion de remise du PC avec le technicien.'))
     WELCOME = ('Je vous accompagne sur toutes vos arrivées : déclaration (une ou plusieurs), suivi et retards, compte '
                'et identifiants, réunion de remise avec le technicien, pack d’accueil et questions RH.')
     ACTION, HOME, QUEUE, DOSSIER = HR_ACTION, HR_HOME, HR_HOME, HR_TIMELINE
@@ -338,11 +337,12 @@ class HRDesk(TechnicianDesk):
         if self._plain():
             if kind == 'step' and event.get('by') == 'automation':
                 lead = (f'🤖 Compte de {name} créé par l’automatisation de l’annuaire ({reference}, '
-                        f"{ticket['done']}/{ticket['total']}). Prochaine étape : faire transmettre ses identifiants "
-                        'à son manager — demandez-le-moi.')
+                        f"{ticket['done']}/{ticket['total']}). Prochaine étape : transmettre ses identifiants "
+                        'à son manager.')
             elif kind == 'delay':
-                lead += ' Je peux rédiger la relance : « relance le support pour ' + name + ' ».'
-            await send(self.owner, Reply(f'{lead}\n\nDemandez-moi « où en est {name} ? » pour la frise.'))
+                lead += ' Je peux rédiger la relance au support si vous le souhaitez.'
+            await send(self.owner, Reply(lead))
+            await self._note(lead)
             return
         await send(self.owner, self._timeline_reply(detail, lead))
 

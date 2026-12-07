@@ -112,9 +112,9 @@ def install_card(lines: list[str]) -> dict[str, Any]:
 class TechnicianDesk:
     # Paramètres d'espace : le bureau RH en hérite avec ses propres actions et libellés.
     ROLE = 'technician'
-    STARTERS = (('📋 Ma file de préparation', 'Qu’est-ce qui est en retard cette semaine et que dois-je préparer ?'),
-                ('🖥️ Préparer un poste', 'Que dois-je préparer pour la prochaine arrivée ? Vérifie le stock.'),
-                ('✅ Valider une étape', 'Je veux valider la préparation du matériel de la prochaine arrivée.'),
+    STARTERS = (('📋 Ma file de préparation', 'Quelle est ma file de préparation ?'),
+                ('🖥️ Préparer un poste', 'Que dois-je préparer pour la prochaine arrivée ?'),
+                ('✅ Valider une étape', 'Je veux valider une étape.'),
                 ('🎫 File support', 'Quelles demandes de support sont ouvertes ?'))
     ACTION, HOME, QUEUE, DOSSIER = ACTION, HOME, QUEUE, DOSSIER
     PLAN, PLAN_PICK, PLAN_SEND, INVITE = PLAN, PLAN_PICK, PLAN_SEND, INVITE
@@ -628,10 +628,8 @@ class TechnicianDesk:
             open_action = {'type': 'Action.Submit', 'title': 'Ouvrir le dossier',
                            'data': {'action': DOSSIER, 'ticketId': ticket_id}}
         if self._plain():
-            hint = {'request': 'Demandez-moi « détaille la demande ' + str(reference) + ' ».',
-                    'account': f'Demandez-moi « que dois-je préparer pour {name} ? ».'}.get(
-                kind, f'Demandez-moi « où en est {name} ? » ou « ma file de préparation ».')
-            await send(self.owner, Reply(f'{lead}\n\n{hint}'))
+            await send(self.owner, Reply(lead))
+            await self._note(lead)
             return
         await send(self.owner, Reply(lead, [{'type': 'AdaptiveCard', 'version': '1.4', 'body': [
             text('Espace technicien · notification', weight='Bolder', size='Small', isSubtle=True), text(lead)],
@@ -1201,6 +1199,14 @@ class TechnicianDesk:
         """Notifications en texte riche (mode agentique) plutôt qu'en cartes de navigation."""
         return self.agent is not None
 
+    async def _note(self, text: str) -> None:
+        """Notification ajoutée au fil de l'agent : « prépare son dossier » vise alors la dernière arrivée annoncée."""
+        if self.agent is not None and self.owner:
+            try:
+                await self.agent.note(self.owner, text)
+            except Exception:  # noqa: BLE001 — le contexte est facultatif
+                logger.warning('agentic_note_failed')
+
     async def digest(self, send) -> bool:
         """Synthèse quotidienne proactive (une fois par jour, après 8 h) : arrivées, retards, actions à faire."""
         from .agentic.digest import build_digest
@@ -1208,12 +1214,19 @@ class TechnicianDesk:
         now = datetime.now(PARIS)
         if not self.owner or now.hour < 8 or now.weekday() >= 5:
             return False
-        if not await self.cards.set_if_absent(f'digest:{self.profiles.tenant}:{self.owner}:{now.date()}', {'at': time.time()}):
+        if not await self.cards.set_if_absent(self._digest_key(now.date()), {'at': time.time()}):
             return False
         async with self._client() as http:
             text = await build_digest(http, self.ROLE, now.date())
         await send(self.owner, Reply(text))
+        await self._note(text)
         return True
+
+    def _digest_key(self, day) -> str:
+        return f'digest:{self.profiles.tenant}:{self.owner}:{day}'
+
+    async def forget_digest(self) -> None:
+        await self.cards.delete(self._digest_key(datetime.now(PARIS).date()))
 
     def _parse(self, data) -> tuple[str, dict[str, str], bool] | None:
         if (not isinstance(data, dict) or data.get('action') != self.ACTION or not isinstance(data.get('handle'), str)

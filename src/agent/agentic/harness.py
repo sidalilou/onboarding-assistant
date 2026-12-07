@@ -37,7 +37,7 @@ TURN_TIMEOUT = float(os.getenv('AGENTIC_TURN_TIMEOUT', '75'))
 MAX_ITERATIONS = 10
 TYPING_EVERY = 4.0
 FALLBACK = ('Je n’ai pas pu terminer l’analyse ({reason}). Rien n’a été écrit. Reformulez ou réessayez dans un '
-            'instant ; vous pouvez aussi demander un point plus précis (« où en est Jordan ? »).')
+            'instant.')
 
 
 def history_key(oid: str) -> str:
@@ -122,6 +122,12 @@ class DeskAgent:
 
     async def forget(self, oid: str) -> None:
         await self.store.delete(history_key(oid))
+
+    async def note(self, oid: str, text: str) -> None:
+        """Notification proactive inscrite dans le fil : sert de contexte au tour suivant (« son dossier »)."""
+        turns = await self._history(oid)
+        turns = [*turns, ('assistant', '[Notification envoyée] ' + text[:1000])][-HISTORY_TURNS * 2:]
+        await self.store.set(history_key(oid), {'turns': [list(t) for t in turns], 'at': time.time()})
 
     # ------------------------------------------------------------ tour
     async def turn(self, desk: Any, role: str, http: Any, identity: Any, text: str,

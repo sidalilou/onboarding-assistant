@@ -72,9 +72,24 @@ async def reset_pilot(holder: dict[str, Any]) -> dict[str, Any]:
         await holder["hr"].forget_alerts()
     desk_agent = holder.get("desk_agent")
     for desk in (holder.get("technician"), holder.get("hr")):
-        if desk is not None and desk_agent is not None:
+        if desk is None:
+            continue
+        if desk_agent is not None:
             await desk_agent.forget(desk.owner)
-    return {"caseRemoved": removed, "followUpsReset": len(profiles.employees)}
+        if hasattr(desk, 'forget_digest'):
+            await desk.forget_digest()
+    result: dict[str, Any] = {"caseRemoved": removed, "followUpsReset": len(profiles.employees)}
+    technician = holder.get("technician")
+    if technician is not None:
+        # Preuve de remise à zéro : plus aucune arrivée de démo dans la file (hors dossier de référence).
+        from ..agentic.portfolio import Portfolio
+
+        try:
+            async with technician._client() as http:
+                result["arrivalsLeft"] = [r.get("reference") for r in await Portfolio(http, True).rows()]
+        except Exception:  # noqa: BLE001
+            logger.warning("reset_portfolio_unavailable")
+    return result
 
 
 def make_desk_sender(host: Any, conversations: Any):

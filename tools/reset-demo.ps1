@@ -28,20 +28,14 @@ $endpoint = $values['AZURE_AI_PROJECT_ENDPOINT']
 if (-not $endpoint) { throw 'AZURE_AI_PROJECT_ENDPOINT introuvable (azd env get-values).' }
 if ($values['AZURE_SUBSCRIPTION_ID']) { az account set --subscription $values['AZURE_SUBSCRIPTION_ID'] | Out-Null }
 
-$token = az account get-access-token --resource https://ai.azure.com --query accessToken -o tsv
-$body = New-TemporaryFile
-try {
-    [IO.File]::WriteAllText($body, '{"task":"pilot_reset"}', [Text.Encoding]::ASCII)
-    $url = "$endpoint/agents/$AgentName/endpoint/protocols/invocations?api-version=v1"
-    $out = curl.exe -sS -w "`n%{http_code}" -X POST $url -H "Authorization: Bearer $token" `
-        -H 'Content-Type: application/json' --data-binary "@$body"
-} finally { Remove-Item $body -ErrorAction SilentlyContinue }
-$lines = $out -split "`n"
-$status = $lines[-1]
-$json = ($lines[0..($lines.Count - 2)] -join "`n")
-Write-Host "HTTP $status $json"
-if ($status -ne '200') { throw 'Reset refusé ou en échec.' }
-
+# `azd ai agent invoke` gère le jeton et la session de l'agent hébergé (l'appel REST brut peut être refusé en 403).
+$env:AZURE_DEV_USER_AGENT = 'microsoft_foundry_skill'
+$out = azd ai agent invoke $AgentName --protocol invocations '{"task":"pilot_reset"}' 2>&1 | Out-String
+$start = $out.IndexOf('{"task"'); if ($start -lt 0) { $start = $out.IndexOf('{') }
+$json = if ($start -ge 0) { $out.Substring($start, $out.LastIndexOf('}') - $start + 1) } else { '' }
+Write-Host $json
+if ($LASTEXITCODE -ne 0 -or $json -notmatch '"result"') { throw 'Reset refusé ou en échec.' }
+if ($json -match '"arrivalsLeft":\s*\[\s*"') { Write-Warning 'Des arrivées de démonstration restent dans la file.' }
 if ($RestartMcp) {
     $rg = $values['AZURE_RESOURCE_GROUP']
     $app = az containerapp list -g $rg --query "[?contains(name,'mcp')].name | [0]" -o tsv
@@ -51,4 +45,4 @@ if ($RestartMcp) {
         Write-Host "Révision MCP redémarrée : $rev"
     }
 }
-Write-Host "Prêt : côté RH, « bonjour » puis une phrase libre, par exemple « Déclare l'arrivée de Jordan Martin le 5 janvier en Comptabilité »."
+Write-Host 'Prêt : file vide, historiques des agents effacés. Côté RH, écrivez librement.'

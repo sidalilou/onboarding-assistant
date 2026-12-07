@@ -20,7 +20,7 @@ from agent_framework import (BaseChatClient, ChatMiddlewareLayer, ChatResponse, 
 
 from agent.agentic.approvals import CANCEL, CONFIRM  # noqa: E402
 from agent.agentic.catalog import DOMAIN, PROFILES, profile_for, stock_check, upn_for  # noqa: E402
-from agent.agentic.harness import DeskAgent  # noqa: E402
+from agent.agentic.harness import DeskAgent, history_key  # noqa: E402
 from agent.agentic.portfolio import Portfolio  # noqa: E402
 from agent.agentic.tools import READ_TOOLS, WRITE_TOOLS  # noqa: E402
 from test_hr_pilot import ALAN, INES, URL, pilot, settle  # noqa: E402
@@ -102,6 +102,10 @@ def test_hr_declares_a_batch_after_one_approval_and_technician_is_notified_in_te
     assert names == ['Inès Diallo', 'Jordan Martin'] and 'POC-' in done.text
     alerts = p.inbox[ALAN.object_id]
     assert len(alerts) == 2 and all(not a.cards for a in alerts)
+    assert not any('Demandez-moi' in a.text for a in alerts)  # aucune phrase suggérée à l'utilisateur
+    # Les notifications entrent dans le fil du technicien : « prépare son dossier » vise la dernière arrivée annoncée.
+    turns = run(p.cards.get(history_key(ALAN.object_id)))['turns']
+    assert [r for r, _ in turns] == ['assistant', 'assistant'] and 'Inès Diallo' in turns[-1][1]
     # Double clic : aucun doublon, même réponse.
     assert confirm(p.hr, INES, reply).text == done.text and len(run(onboarding(p))) == 2
 
