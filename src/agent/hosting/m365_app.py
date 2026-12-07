@@ -158,11 +158,12 @@ def reply_activity(reply: Reply) -> Any:
 def register_handlers(
     app: Any, assistant: OnboardingAssistant, expected_tenant_id: str | None = None, pre_turn: Any = None,
     *, calendar_writer_factory: Any = None, technician: Any = None, trusted_activity: Any = None, hr: Any = None,
-    newcomer_space: bool = True,
+    newcomer_space: bool = True, newcomer: Any = None,
 ) -> Any:
     """Enregistre les handlers sur une `AgentApplication` existante (ex. `host.agent_app`)."""
-    # Espaces déterministes (technicien, RH) : un compte Teams = un espace, choisi par l'OID vérifié.
-    desks = {d.owner: d for d in (technician, hr) if d is not None and d.owner}
+    # Espaces (technicien, RH, arrivant du jour J en mode agentique) : un compte Teams = un espace, choisi par l'OID
+    # vérifié.
+    desks = {d.owner: d for d in (technician, hr, newcomer) if d is not None and d.owner}
     prefixes = {'pilot_technician': technician, 'pilot_hr': hr}
 
     async def prepare() -> None:
@@ -242,8 +243,10 @@ def register_handlers(
             # Indicateur de saisie pendant une recherche Work IQ (une vingtaine de secondes).
             desk.progress = lambda: context.send_activity(typing_activity())
             reply = await desk.turn(identity, None if install else data,
-                                    None if install else plain_text(_get(context.activity, 'text')))
-            await TurnSink(context).send(reply)
+                                    None if install else plain_text(_get(context.activity, 'text')) or '')
+            if reply.text or reply.cards:
+                # Réponse vide : accueil déjà affiché, ou espace arrivant pas encore ouvert à l'installation.
+                await TurnSink(context).send(reply)
             # La réponse est déjà partie ; on garde la requête ouverte le temps de prévenir les autres profils.
             drain = getattr(desk, 'drain', None)
             if callable(drain):

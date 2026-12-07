@@ -102,7 +102,8 @@ Orchestration (variables azd, prises en compte au prochain `azd deploy`) :
 | Variable | Valeurs | Effet |
 | --- | --- | --- |
 | `ORCHESTRATION_MODE` | `agentic` (défaut), `legacy` | Agents Harness RH et technicien ; `legacy` revient aux parcours à boutons |
-| `NEWCOMER_SPACE` | `0` (défaut), `1` | Réactive l'espace et les notifications du nouvel arrivant |
+| `NEWCOMER_SPACE` | `0` (défaut), `1` | Réactive l'espace historique et les notifications du nouvel arrivant pendant tout l'onboarding |
+| `NEWCOMER_DAY_ONE` | `1` (défaut), `0` | Mode agentique : espace arrivant du jour J (compte Teams de test `autre-collaborateur`) |
 
 Évaluation de l'agent déployé (33 phrases libres, aucune carte cliquée), puis remise à zéro :
 

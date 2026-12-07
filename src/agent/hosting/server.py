@@ -15,7 +15,7 @@ import logging
 import os
 from typing import Any
 
-from ..agentic import newcomer_space_enabled, orchestration_mode
+from ..agentic import newcomer_day_one_enabled, newcomer_space_enabled, orchestration_mode
 from ..app import build_assistant
 from ..config import Settings
 from ..demo import DemoCase
@@ -30,7 +30,7 @@ CLIENT_ID_KEY = "CONNECTIONS__SERVICE_CONNECTION__SETTINGS__CLIENTID"
 
 INVOCATION_TASKS = ("onboarding_sweep", "demo_advance", "pilot_status", "pilot_reset", "knowledge_probe",
                     "workiq_probe", "workiq_ask_probe", "model_probe", "copilot_bridge", "itsm_e2e",
-                    "agentic_eval")
+                    "agentic_eval", "day_one")
 
 
 def probe_knowledge(knowledge: Any, query: str) -> dict[str, Any]:
@@ -71,7 +71,12 @@ async def reset_pilot(holder: dict[str, Any]) -> dict[str, Any]:
     if holder.get("hr") is not None:
         await holder["hr"].forget_alerts()
     desk_agent = holder.get("desk_agent")
-    for desk in (holder.get("technician"), holder.get("hr")):
+    from ..agentic.dayone import link_key
+
+    # Le compte Teams de test « arrivant » n'incarne plus personne : la prochaine arrivée avec un compte le reprend.
+    if getattr(profiles, "tenant", None):
+        await conversations.delete(link_key(profiles.tenant))
+    for desk in (holder.get("technician"), holder.get("hr"), holder.get("newcomer")):
         if desk is None:
             continue
         if desk_agent is not None:
@@ -92,6 +97,74 @@ async def reset_pilot(holder: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
+async def newcomer_conversation(holder: dict[str, Any]) -> bool:
+    """Une conversation Teams est connue pour le compte de test arrivant (application installée et ouverte)."""
+    newcomer, conversations = holder.get("newcomer"), holder.get("conversations")
+    if newcomer is None or conversations is None:
+        return False
+    return bool(await conversations.get(f"desk-conversation:{newcomer.owner}")
+                or await conversations.get(f"conversation:{newcomer.owner}"))
+
+
+async def newcomer_status(holder: dict[str, Any]) -> dict[str, Any] | None:
+    """Espace arrivant du jour J : dossier incarné, ouverture, échanges en autonomie et demandes créées (80/20)."""
+    newcomer = holder.get("newcomer")
+    if newcomer is None:
+        return None
+    from datetime import datetime
+
+    from ..agentic.dayone import is_day_one
+    from ..workiq_scheduling import PARIS
+
+    link = await newcomer.link() or {}
+    return {"enabled": True, "conversationKnown": await newcomer_conversation(holder),
+            "linked": link.get("reference"), "open": is_day_one(link, datetime.now(PARIS).date()),
+            "questions": link.get("questions", 0), "tickets": link.get("tickets", 0)}
+
+
+async def day_one(holder: dict[str, Any], reference: str = "") -> dict[str, Any]:
+    """Déclencheur de démo « passer au jour J » : le compte de test arrivant incarne une arrivée et est accueilli.
+
+    Sans référence : l'arrivée déjà rattachée, sinon la première arrivée dont le compte est créé.
+    """
+    newcomer, conversations, profiles = holder.get("newcomer"), holder.get("conversations"), holder.get("profiles")
+    if newcomer is None or conversations is None or profiles is None:
+        raise LookupError("newcomer_day_one_disabled")
+    from ..agentic.catalog import account_from_comments
+    from ..agentic.dayone import current_link, link_newcomer, update_link
+    from ..agentic.portfolio import Ambiguous, NotFound, Portfolio, arrival_of, name_of
+
+    link = await current_link(conversations, profiles.tenant)
+    if reference or link is None:
+        async with holder["technician"]._client() as http:
+            portfolio = Portfolio(http, True)
+            if reference:
+                try:
+                    detail = await portfolio.resolve(reference)
+                except (NotFound, Ambiguous):
+                    raise LookupError("reference_not_found") from None
+            else:
+                detail = next((d for d in await portfolio.details() if account_from_comments(d.get("comments") or [])
+                               or any(t["key"] == "account" and t["status"] == "done" for t in d.get("tasks") or [])),
+                              None)
+                if detail is None:
+                    raise LookupError("no_arrival_with_account")
+        if link is None or link["ticket"] != detail["ticket"]["id"]:
+            arrival = arrival_of(detail)
+            await link_newcomer(conversations, profiles.tenant, ticket=detail["ticket"]["id"],
+                                reference=detail["ticket"]["reference"],
+                                name=name_of({**detail["ticket"], "onboarding": detail.get("onboarding") or {}}),
+                                arrival=arrival.isoformat() if arrival else None, replace=True)
+    link = await update_link(conversations, profiles.tenant, day_one=True) or {}
+    already = bool(await conversations.get(f"welcome:{newcomer.owner}"))
+    welcomed = await newcomer.greet(holder["send"]) if holder.get("send") else False
+    known = await newcomer_conversation(holder)
+    return {"linked": link.get("reference"), "name": link.get("name"), "open": True, "welcomeSent": welcomed,
+            "alreadyWelcomed": already, "conversationKnown": known,
+            **({} if known else {"todo": "Avec le compte Teams de test arrivant : installer l'application et "
+                                         "ouvrir la conversation (l'accueil s'affiche alors une seule fois)."})}
+
+
 def make_desk_sender(host: Any, conversations: Any):
     """Notification proactive vers l'espace technicien ou RH (référence mémorisée à chaque tour)."""
     notify = make_notifier(host)
@@ -99,6 +172,9 @@ def make_desk_sender(host: Any, conversations: Any):
     async def send(oid: str, reply: Any) -> bool:
         key = f"desk-conversation:{oid}"
         reference = await conversations.get(key)
+        if not reference:
+            # Compte arrivant : référence mémorisée par l'espace historique (installation avant le jour J).
+            reference = await conversations.get(f"conversation:{oid}")
         if not reference:
             logger.warning("desk_notification_skipped: no conversation reference")
             return False
@@ -196,6 +272,7 @@ def make_invocations_handler(holder: dict[str, Any], settings: Settings):  # noq
                                  "orchestrationMode": orchestration_mode(),
                                  "agenticDesks": holder.get("desk_agent") is not None,
                                  "newcomerSpace": newcomer_space_enabled(),
+                                 "newcomerDayOne": await newcomer_status(holder),
                                  "workiqMode": workiq_mode(),
                                  "workiqDirect": getattr(holder.get("bridge"), "workiq_tokens", None) is not None})
         if task == "model_probe":
@@ -258,13 +335,14 @@ def make_invocations_handler(holder: dict[str, Any], settings: Settings):  # noq
 
             if holder.get("desk_agent") is None:
                 return JSONResponse({"task": task, "error": "agentic_disabled"}, status_code=400)
-            role = payload.get("role") if payload.get("role") in ("hr", "technician") else None
+            role = payload.get("role") if payload.get("role") in ("hr", "technician", "newcomer") else None
             try:
                 # Tours réels des espaces (modèle, outils, ITSM) ; aucune carte n'est cliquée. Remettre la démo à
                 # zéro ensuite (`pilot_reset`) : les dossiers fictifs de l'évaluation restent sinon visibles.
                 result = await run_eval(holder.get("hr"), holder.get("technician"), holder["profiles"], role=role,
                                         offset=int(payload.get("offset") or 0), limit=int(payload.get("limit") or 40),
-                                        seed_fixtures=payload.get("seed") is not False)
+                                        seed_fixtures=payload.get("seed") is not False,
+                                        newcomer=holder.get("newcomer"))
             except Exception as exc:  # noqa: BLE001
                 logger.exception("invocation_failed task=%s", task)
                 return JSONResponse({"task": task, "error": type(exc).__name__, "detail": str(exc)[:200]},
@@ -282,6 +360,17 @@ def make_invocations_handler(holder: dict[str, Any], settings: Settings):  # noq
                 result = await reset_pilot(holder)
             except LookupError:
                 return JSONResponse({"task": task, "error": "pilot_disabled"}, status_code=400)
+            except Exception as exc:  # noqa: BLE001
+                logger.exception("invocation_failed task=%s", task)
+                return JSONResponse({"task": task, "error": type(exc).__name__}, status_code=500)
+            logger.info("invocation task=%s result=%s", task, result)
+            return JSONResponse({"task": task, "result": result})
+        if task == "day_one" or (task == "demo_advance" and holder.get("demo") is None
+                                 and holder.get("newcomer") is not None):
+            try:
+                result = await day_one(holder, str(payload.get("reference") or ""))
+            except LookupError as exc:
+                return JSONResponse({"task": task, "error": str(exc)}, status_code=400)
             except Exception as exc:  # noqa: BLE001
                 logger.exception("invocation_failed task=%s", task)
                 return JSONResponse({"task": task, "error": type(exc).__name__}, status_code=500)
@@ -312,6 +401,9 @@ def make_invocations_handler(holder: dict[str, Any], settings: Settings):  # noq
                     if desk is not None and desk.agent is not None:
                         # Synthèse quotidienne proactive (une fois par jour ouvré, après 8 h).
                         result = {**result, f"digest_{desk.ROLE}": await desk.digest(holder["send"])}
+                if holder.get("newcomer") is not None:
+                    # Jour J atteint : l'arrivant rattaché est accueilli une seule fois dans Teams.
+                    result = {**result, "newcomerWelcome": await holder["newcomer"].greet(holder["send"])}
         except Exception as exc:  # noqa: BLE001
             logger.exception("invocation_failed task=%s", task)
             return JSONResponse({"task": task, "error": type(exc).__name__}, status_code=500)
@@ -368,7 +460,7 @@ def build_host(settings: Settings | None = None) -> Any:
     storage = getattr(getattr(app, "options", None), "storage", None) or getattr(app, "_storage", None)
     conversations = SdkStorageAdapter(storage) if storage is not None else None
     profiles = pilot_profiles(settings)
-    demo = technician = transport = pilot = hr = None
+    demo = technician = transport = pilot = hr = newcomer_desk = None
     send = make_desk_sender(host, conversations) if conversations is not None else None
     bridge_key = copilot_bridge_key() if profiles else ''
     if profiles:
@@ -400,6 +492,14 @@ def build_host(settings: Settings | None = None) -> Any:
                 if desk is not None:
                     desk.agent = desk_agent
             holder['desk_agent'] = desk_agent
+            if newcomer_day_one_enabled():
+                from ..newcomer_desk import NewcomerDesk
+
+                # Jour J : le compte de test arrivant devient un 3e profil agentique (outils et skill dédiés).
+                newcomer_desk = NewcomerDesk(profiles, settings.ticketing_api_base_url, conversations,
+                                             transport=transport)
+                newcomer_desk.agent = desk_agent
+                newcomer_desk.on_event = lambda event: technician.alert(event, send)
     if technician is not None and newcomer:
         # Notification quasi immédiate ; la routine reste le filet de sécurité idempotent.
         technician.on_change = lambda: assistant.notify_user(profiles.newcomer, make_notifier(host))
@@ -452,7 +552,7 @@ def build_host(settings: Settings | None = None) -> Any:
     holder["calendar_writer"] = writer_factory is not None
     register_handlers(app, assistant, settings.expected_tenant_id, pre_turn=demo.sync if demo else None,
                       technician=technician, trusted_activity=hosted_activity,
-                      calendar_writer_factory=writer_factory, hr=hr, newcomer_space=newcomer)
+                      calendar_writer_factory=writer_factory, hr=hr, newcomer_space=newcomer, newcomer=newcomer_desk)
     bridge = None
     if profiles and bridge_key:
         from ..copilot_bridge import CopilotBridge
@@ -462,7 +562,8 @@ def build_host(settings: Settings | None = None) -> Any:
                                bytes.fromhex(bridge_key), technician=technician, hr=hr, send=send)
         # Mode Work IQ direct : la page de connexion du serveur MCP relaie le jeton chiffré par ce pont.
         bridge.workiq_tokens = workiq_tokens
-    holder.update(host=host, assistant=assistant, demo=demo, technician=technician, hr=hr, send=send,
+    holder.update(host=host, assistant=assistant, demo=demo, technician=technician, hr=hr, newcomer=newcomer_desk,
+                  send=send,
                   pilot=pilot, profiles=profiles, conversations=conversations, bridge=bridge, transport=transport,
                   itsm_mode=itsm_mode() if profiles else 'none')
     return host

@@ -23,7 +23,7 @@ async def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('--endpoint', required=True)
     parser.add_argument('--model', required=True)
-    parser.add_argument('--role', choices=('hr', 'technician'))
+    parser.add_argument('--role', choices=('hr', 'technician', 'newcomer'))
     parser.add_argument('--out', default='')
     args = parser.parse_args()
 
@@ -39,6 +39,7 @@ async def main() -> None:
     from agent.agentic.harness import DeskAgent
     from agent.hr_desk import HRDesk
     from agent.knowledge import build_knowledge
+    from agent.newcomer_desk import NewcomerDesk
     from agent.pilot_profiles import PilotProfiles
     from agent.storage import MemoryConversationStore
     from agent.technician import TechnicianDesk
@@ -52,11 +53,12 @@ async def main() -> None:
     url = 'http://127.0.0.1:8080'
     tech = TechnicianDesk(profiles, url, store, transport=transport)
     hr = HRDesk(profiles, url, store, transport=transport)
+    newcomer = NewcomerDesk(profiles, url, store, transport=transport)
     credential = AzureCliCredential()
     agent = DeskAgent(lambda: OpenAIChatClient(model=args.model, azure_endpoint=args.endpoint, credential=credential),
                       store, knowledge=build_knowledge(ROOT / 'knowledge', None, None))
-    tech.agent = hr.agent = agent
-    report = await run_eval(hr, tech, profiles, role=args.role)
+    tech.agent = hr.agent = newcomer.agent = agent
+    report = await run_eval(hr, tech, profiles, role=args.role, newcomer=newcomer)
     text = json.dumps(report, ensure_ascii=False, indent=2)
     if args.out:
         Path(args.out).write_text(text, encoding='utf-8')

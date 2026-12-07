@@ -28,7 +28,7 @@ flowchart LR
 | Connaissances | Pilote : 12 pages « Support IT » (`knowledge/`) indexées par `tools/index_knowledge.py` dans AI Search (niveau gratuit, analyseur français, accès RBAC de l'identité de l'agent). Les résultats sans terme commun avec la question sont écartés ; repli sur la base locale validée en cas de panne. Cible : site SharePoint « Support IT » indexé via Foundry IQ (indexeur SharePoint → AI Search), avec les mêmes citations | pilote déployé |
 | Déclencheurs | Foundry Routines (GA) pour l'accueil proactif, règle anti-doublon | à valider |
 | Canal Copilot (MCP app) | Agent déclaratif Microsoft 365 Copilot → serveur MCP sur ACA (OAuth Entra délégué). Le tableau interactif `ui://onboarding/tableau.html` lit le même ticketing que Teams, dans le microservice ; les actions confirmées sont notifiées dans Teams par le pont `copilot_bridge` (identité managée et HMAC) | pilote déployé |
-| Profils du pilote | RH (portefeuille multi-arrivées, déclaration par lot, compte simulé et identifiants, réunion de remise, relances, pack d'accueil) et technicien (file des préparations, poste et stock, validations, retards). Espace du nouvel arrivant désactivé par défaut (`NEWCOMER_SPACE`) | pilote déployé |
+| Profils du pilote | RH (portefeuille multi-arrivées, déclaration par lot, compte simulé et identifiants, réunion de remise, relances, pack d'accueil) et technicien (file des préparations, poste et stock, validations, retards). Arrivant : aucun espace pendant l'onboarding (sans poste) ; le jour J, espace agentique (3e rôle `newcomer` : son dossier, documentation validée citée, demande au support pré-remplie), désactivable par `NEWCOMER_DAY_ONE=0` ; espace historique complet derrière `NEWCOMER_SPACE=1` | pilote déployé |
 | Work IQ | Agenda (créneaux, invitation) et recherche Microsoft 365 (`ask`) avec les droits délégués de la personne. `WORKIQ_MODE=toolbox` (défaut) : toolboxes Foundry OAuth. `WORKIQ_MODE=direct` : appel MCP depuis le code de l'agent avec le jeton délégué de l'utilisateur (voir ci-dessous) | toolbox : pilote déployé ; direct : à valider dans Teams |
 | Function calling Work IQ | Espaces technicien et RH : les questions libres sont traitées par le modèle avec trois fonctions Agent Framework (`search_microsoft365`, `find_meeting_times`, `propose_event`). Aucune fonction n'écrit : `propose_event` produit une carte que la personne confirme. Aucun outil Work IQ pour le nouvel arrivant au-delà de « Bloquer dans mon agenda » | actif par défaut en mode direct (`WORKIQ_FUNCTIONS`) |
 
@@ -57,11 +57,12 @@ flowchart TB
   `digest.py` synthèse quotidienne, `evaluation.py` scénarios, `skills/` fichiers SKILL.md).
 - Garde-fous appliqués par le code : identité issue de l'activité vérifiée ; outils filtrés par rôle (aucun outil
   de validation pour les RH, notes internes réservées au technicien) ; aucune écriture sans clic ; créneau
-  « proposé » jusqu'à l'accord de l'arrivant enregistré par les RH ; Temporary Access Pass jamais affiché, stocké
-  ni journalisé.
+  « proposé » jusqu'à l'accord de l'arrivant enregistré par les RH ; Temporary Access Pass affiché une seule fois
+  à la RH au clic (comme dans Entra), jamais stocké ni journalisé ; le modèle ne le voit jamais.
 - Démarrage : « bonjour » affiche quatre prompts cliquables (aucun appel au modèle) ; tout le reste est du texte
   libre. Les notifications entre profils sont du texte riche.
-- Proactif : la routine crée les comptes à J-7, alerte les RH des échéances dépassées et envoie une synthèse
+- Proactif : la routine crée les comptes à J-7, détecte elle-même les risques du chemin critique (retard,
+  rupture de stock) et prévient RH (e-mail au manager prêt sur carte) et technicien, accueille l'arrivant le jour J et envoie une synthèse
   quotidienne à chaque profil.
 
 ### Tableau Copilot (MCP app)

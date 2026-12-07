@@ -8,10 +8,15 @@ description: Bonnes pratiques de transmission des identifiants d'un arrivant (Te
   permet la première connexion et l'enregistrement de la méthode MFA.
 - Destinataire : le manager (par défaut) ou l'adresse personnelle de l'arrivant si les RH la fournissent. Jamais un
   canal partagé.
-- Le TAP est généré au moment de l'envoi approuvé et n'existe que dans l'e-mail. Il n'est jamais affiché dans la
-  conversation, dans une carte, dans un journal ni dans le dossier. Ne jamais le demander ni le recopier.
+- Le TAP est généré au clic de confirmation. Comme dans Entra, où il est montré une seule fois à l'administrateur
+  qui le crée, il est affiché une seule fois à la RH dans le résultat de ce clic (mention « simulé, affiché une
+  seule fois »), en plus de l'e-mail au manager. Il n'est conservé nulle part : ni historique de l'assistant, ni
+  dossier, ni journal, ni carte réaffichable. Tu ne le vois jamais : ne le demande pas, ne le recopie pas.
+- Sur une simple demande de « mot de passe » : il n'y en a pas. Expliquer le TAP et sa transmission ; ne jamais
+  préparer d'envoi sans destinataire donné par la RH.
 - L'envoi est tracé dans le dossier (date, destinataire de type manager ou adresse personnelle, validité), sans le
   code.
 - Si la politique Work IQ du tenant refuse l'envoi, un brouillon est déposé dans les Brouillons Outlook de la
-  personne ; si le brouillon est aussi refusé, le TAP sera remis en présentiel par le technicien le jour J.
+  personne ; si le brouillon est aussi refusé, la RH transmet elle-même le code affiché par un canal sûr, ou il est
+  remis en présentiel par le technicien le jour J.
 - Prérequis : le compte doit être créé (identifiant connu).

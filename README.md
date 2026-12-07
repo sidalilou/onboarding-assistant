@@ -14,9 +14,9 @@ s'appuie sur **Work IQ** pour l'agenda et la recherche Microsoft 365.
 
 | Profil | Dans Teams / Copilot |
 | --- | --- |
-| **RH** | En langage naturel (Teams ou Copilot), sur toutes ses arrivées : déclare une ou plusieurs arrivées (une carte de confirmation pour le lot), suit le portefeuille et les retards, simule la création du compte et fait envoyer le Temporary Access Pass au manager par e-mail (Work IQ, jamais affiché), organise la réunion de remise avec le technicien, enregistre l'accord de l'arrivant, relance le support, prépare le pack d'accueil. Ne valide aucune étape technique. |
+| **RH** | En langage naturel (Teams ou Copilot), sur toutes ses arrivées : déclare une ou plusieurs arrivées (une carte de confirmation pour le lot), suit le portefeuille et les retards, simule la création du compte et fait envoyer le Temporary Access Pass au manager par e-mail (Work IQ ; affiché une seule fois à la RH, jamais conservé), organise la réunion de remise avec le technicien, enregistre l'accord de l'arrivant, relance le support, prépare le pack d'accueil. Ne valide aucune étape technique. |
 | **Technicien** | File des préparations de toutes les arrivées triée par échéance, poste déduit du service avec contrôle du stock, procédures (Agent Skills), validation des étapes avec contrôles obligatoires, retards signalés aux RH, file support. |
-| **Nouvel arrivant** | Sans poste pendant l'onboarding : n'utilise pas l'assistant (espace désactivé par défaut, `NEWCOMER_SPACE=1` pour le réactiver). |
+| **Nouvel arrivant** | Sans poste pendant l'onboarding : n'utilise pas l'assistant. Le jour J, il est accueilli dans Teams : son dossier, réponses depuis la documentation validée avec la source, problème transformé en demande au support pré-remplie (`NEWCOMER_DAY_ONE`, mode agentique). |
 
 Orchestration : un agent Harness de Microsoft Agent Framework par profil, avec outils filtrés par rôle, Agent Skills
 et approbation de toute écriture sur carte ([ADR-007](docs/decisions/ADR-007-orchestration-agentique.md)).

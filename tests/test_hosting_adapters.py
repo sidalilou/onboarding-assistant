@@ -136,7 +136,7 @@ def test_pilot_status_needs_no_user_store_or_notification_sink():
                                       'calendarWriterEnabled': False, 'twoProfilePilot': False,
                                       'hrProfile': False, 'copilotBridge': False, 'itsmMode': None,
                                       'orchestrationMode': 'agentic', 'agenticDesks': False,
-                                      'newcomerSpace': False, 'workiqMode': 'toolbox',
+                                      'newcomerSpace': False, 'newcomerDayOne': None, 'workiqMode': 'toolbox',
                                       'workiqDirect': False}
 
 

@@ -27,7 +27,7 @@ async def build_digest(http: httpx.AsyncClient, role: str, today: date) -> str:
             name = s['personne']
             account = account_from_comments(d.get('comments') or [])
             if s['en_retard']:
-                actions.append(f'Relancer le support pour {name} ({", ".join(s["en_retard"])})')
+                actions.append(f'Suivre le risque sur {name} ({", ".join(s["en_retard"])}) : technicien déjà prévenu')
             if account and not credentials_sent(d.get('comments') or []):
                 actions.append(f'Faire transmettre les identifiants de {name} à son manager')
             if s['reunion_remise']['etat'] == 'none' and (s['j_moins'] or 99) <= 3:

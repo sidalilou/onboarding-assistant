@@ -6,7 +6,8 @@ carte (aperçu vérifié, jeton à usage unique, expiration), et seul le clic «
 l'écriture, avec une clé d'idempotence dérivée du jeton. Le modèle n'exécute jamais l'écriture lui-même.
 
 Garde-fous appliqués ici, pas par le modèle : rôle du titulaire de l'espace, revalidation du dossier au moment du
-clic (version, état), aucun secret affiché ni stocké (le TAP n'existe que dans l'e-mail envoyé).
+clic (version, état), aucun secret stocké : le TAP n'existe que dans l'e-mail envoyé et dans la réponse au clic, où
+il est affiché une seule fois à la RH (comme dans Entra) ; le modèle ne le voit jamais.
 """
 from __future__ import annotations
 
@@ -28,8 +29,9 @@ from ..technician_procedures import PROCEDURES
 from ..timeline import DELAY_MARK, DELAY_REASONS, FOLLOW_UP_MARK, LABELS, handover, pc_ready
 from ..workiq_scheduling import (PARIS, WorkIQConsentRequired, WorkIQPolicyDenied, WorkIQUncertain,
                                  WorkIQUnavailable, outlook_compose_link)
-from .catalog import (CREDENTIALS_MARK, account_comment, account_from_comments, credentials_sent, new_tap,
+from .catalog import (CREDENTIALS_MARK, account_comment, account_from_comments, credentials_sent, fold, new_tap,
                       profile_for, tap_window, upn_for)
+from .dayone import link_on_account, update_link
 from .portfolio import Portfolio, name_of, today_paris
 
 logger = logging.getLogger(__name__)
@@ -40,11 +42,25 @@ UUID = re.compile('^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}
 EMAIL = re.compile(r'^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$')
 # Opérations autorisées par rôle : contrôlées à la création de la carte ET au clic.
 OPS = {
-    'hr': {'arrivals', 'follow', 'handover', 'confirm_for', 'credentials', 'event', 'mail', 'account'},
+    'hr': {'arrivals', 'follow', 'handover', 'confirm_for', 'credentials', 'event', 'mail', 'account', 'risk_mail'},
     'technician': {'account', 'complete', 'delay', 'event'},
+    'newcomer': {'request'},
 }
-FREE_INPUTS = ('note', 'delay_reason')
+FREE_INPUTS = ('note', 'delay_reason', 'to')
 LOCATION = 'Accueil · salle de remise (site fictif)'
+# Cartes envoyées par la routine (risque détecté) : la RH peut les traiter plus tard dans la journée.
+PROACTIVE_TTL = 3 * 86400
+# Temporary Access Pass affiché une seule fois à la RH : jamais rejoué (double clic) ni stocké.
+SHOWN_ONCE = re.compile(r'`[A-Za-z0-9]{12}`')
+REQUEST_CATEGORIES = {'WORKSTATION': 'Poste de travail', 'HARDWARE': 'Matériel', 'QUESTION': 'Question / information'}
+SECRET_TEXT = re.compile(r'(?i)(mot de passe|password|passe|code|pin|tap)\s*[:=]\s*\S+')
+IMPACTS = {'account': 'pas de compte pour la première connexion',
+           'hardware': 'poste ou équipement incomplet à la remise',
+           'software': 'logiciels métier absents à la remise'}
+
+
+def manager_key(tenant: str, ticket: str) -> str:
+    return f'manager-mail:{tenant}:{ticket}'
 
 
 class ApprovalError(ValueError):
@@ -71,16 +87,18 @@ class Approvals:
         return f'agentic-approval:{self.desk.profiles.tenant}:{self.desk.owner}:{token}'
 
     async def _issue(self, op: str, args: dict[str, Any], title: str, facts: list[tuple[str, str]],
-                     body: list[dict[str, Any]] | None = None, confirm: str = 'Confirmer', lead: str = '') -> Reply:
+                     body: list[dict[str, Any]] | None = None, confirm: str = 'Confirmer', lead: str = '',
+                     ttl: int = TTL) -> Reply:
         if op not in OPS[self.role]:
             raise ApprovalError('Action non autorisée pour ce profil.')
         token = secrets.token_hex(16)
-        await self.desk.cards.set(self._key(token), {'op': op, 'args': args, 'expires': time.time() + TTL})
+        await self.desk.cards.set(self._key(token), {'op': op, 'args': args, 'expires': time.time() + ttl})
+        validity = f'{ttl // 86400} jours' if ttl >= 86400 else f'{ttl // 60} minutes'
         card = {'type': 'AdaptiveCard', 'version': '1.5', 'body': [
             text_block(title, weight='Bolder', size='Medium'),
             *([{'type': 'FactSet', 'facts': [{'title': k, 'value': v} for k, v in facts]}] if facts else []),
             *(body or []),
-            text_block('Rien n’est écrit tant que vous ne cliquez pas « ' + confirm + ' ». Carte valable 15 minutes, '
+            text_block('Rien n’est écrit tant que vous ne cliquez pas « ' + confirm + f' ». Carte valable {validity}, '
                        'à usage unique.', isSubtle=True, size='Small')],
             'actions': [{'type': 'Action.Submit', 'title': confirm, 'style': 'positive',
                          'data': {'action': CONFIRM, 'token': token}},
@@ -111,7 +129,9 @@ class Approvals:
         key = str(uuid.uuid5(uuid.NAMESPACE_URL, f'agentic:{self.desk.profiles.tenant}:{token}'))
         handler = getattr(self, f'_do_{op}')
         reply = await handler(http, me, identity, args, inputs=inputs, checks=checks, key=key)
-        await self.desk.cards.set(self._key(token) + ':done', {'text': reply.text, 'at': time.time()})
+        # Un double clic rejoue la réponse, jamais le code affiché une seule fois.
+        replay = SHOWN_ONCE.sub('(code déjà affiché une seule fois, non conservé)', reply.text)
+        await self.desk.cards.set(self._key(token) + ':done', {'text': replay, 'at': time.time()})
         return reply
 
     # ------------------------------------------------- arrivées (RH, lot)
@@ -218,6 +238,8 @@ class Approvals:
                              json={'body': account_comment(upn, profile), 'internal': False})).raise_for_status()
             detail = await portfolio.detail(args['ticket'])
         name = name_of({**detail['ticket'], 'onboarding': detail.get('onboarding') or {}})
+        # Premier compte créé : le compte Teams de test « arrivant » incarne cette arrivée le jour J.
+        await link_on_account(self.desk, detail)
         self.desk._changed = True
         self.desk._events.append({'kind': 'step', 'ticket': args['ticket'], 'label': LABELS['account'], 'key': 'account',
                                   'by': 'automation', 'reference': detail['ticket']['reference'], 'name': name})
@@ -225,8 +247,8 @@ class Approvals:
                                   'name': name})
         return Reply(f"Compte simulé créé pour **{name}** ({detail['ticket']['reference']}) :\n"
                      f"- Identifiant : **{upn}**\n- Groupes : {', '.join(profile.groups)}\n"
-                     f"- Licences : {', '.join(profile.licences)}\n\nProchaine étape côté RH : faire transmettre "
-                     'le Temporary Access Pass au manager (demandez-moi « envoie les identifiants au manager »).')
+                     f"- Licences : {', '.join(profile.licences)}\n\nProchaine étape côté RH : transmettre le "
+                     'Temporary Access Pass de première connexion au manager.')
 
     # ------------------------------------- identifiants (TAP, e-mail Work IQ)
     async def prepare_credentials(self, detail: dict[str, Any], recipient: str, recipient_kind: str) -> Reply:
@@ -244,9 +266,10 @@ class Approvals:
                  ('Destinataire', f'{recipient.strip()} ({kind})'),
                  ('Temporary Access Pass', f"généré à l’envoi, usage unique, valable le {long_date(start.date())} "
                                            f"de {start:%H:%M} à {end:%H:%M}")]
-        body = [text_block('Le code n’est jamais affiché ici, ni conservé : il n’existe que dans l’e-mail envoyé '
-                           'avec vos droits (Work IQ). Si l’envoi est refusé par la politique du tenant, un brouillon '
-                           'est déposé dans vos Brouillons Outlook.', size='Small'),
+        body = [text_block('Comme dans Entra, le code est généré au clic et vous est affiché une seule fois dans la '
+                           'réponse ; il part dans l’e-mail envoyé avec vos droits (Work IQ). Il n’est conservé nulle '
+                           'part : ni historique, ni dossier, ni journal, ni carte. Si la politique du tenant refuse '
+                           'l’envoi, un brouillon est déposé dans vos Brouillons Outlook.', size='Small'),
                 text_block('Simulation : aucun compte ni code réel.', isSubtle=True, size='Small')]
         if credentials_sent(detail.get('comments') or []):
             body.insert(0, text_block('Des identifiants ont déjà été transmis : un nouvel envoi remplace l’ancien code.',
@@ -259,43 +282,54 @@ class Approvals:
     async def _do_credentials(self, http, me, identity, args, **_):
         scheduler = self.desk.scheduler
         start, end = tap_window(date.fromisoformat(args['arrival']), today_paris())
-        if scheduler is None:
-            return Reply('Work IQ n’est pas configuré : aucun e-mail envoyé et aucun code généré. Le Temporary '
-                         'Access Pass sera remis en présentiel par le technicien le jour J (simulation).')
+        validity = f"valable le {long_date(start.date())} de {start:%H:%M} à {end:%H:%M}"
         tap = new_tap()
-        mail = (f"<p>Bonjour,</p><p>Voici les informations de première connexion de <b>{html_lib.escape(args['name'])}</b>"
-                f" (simulation de démonstration, aucun compte réel).</p><ul><li>Identifiant : "
-                f"<b>{html_lib.escape(args['upn'])}</b></li><li>Temporary Access Pass (usage unique) : <b>{tap}</b></li>"
-                f"<li>Valable le {long_date(start.date())} de {start:%H:%M} à {end:%H:%M}</li></ul>"
-                '<p>Merci de le remettre en main propre le jour de l’arrivée ; il permet d’enregistrer la '
-                'méthode MFA. Ne le transférez pas.</p><p>Assistant d’accueil (POC)</p>')
-        try:
-            outcome = await scheduler.send_mail(to=[args['to']], subject=f"Première connexion · {args['name']}",
-                                                html=mail)
-        except WorkIQConsentRequired as exc:
-            return Reply('Connectez une fois Work IQ à votre compte, puis redemandez l’envoi. Rien n’a été envoyé '
-                         f'et aucun code n’a été conservé. [Se connecter]({exc.url})')
-        except WorkIQPolicyDenied:
-            return Reply('La politique Work IQ du tenant refuse l’envoi et le brouillon (lecture seule) : rien n’a été '
-                         'envoyé et le code a été détruit. Le Temporary Access Pass sera remis en présentiel par le '
-                         'technicien le jour J (simulation).')
-        except WorkIQUncertain:
-            return Reply('Envoi non vérifiable : consultez vos Éléments envoyés et Brouillons Outlook avant de '
-                         'redemander. Aucun code n’est conservé ici.')
-        except Exception as exc:  # noqa: BLE001
-            logger.warning('credentials_mail_failed: %s', type(exc).__name__)
-            return Reply('Work IQ n’a pas pu envoyer l’e-mail : rien n’a été envoyé et le code a été détruit.')
-        finally:
-            tap = ''  # noqa: F841 — le code n'est conservé nulle part
-        how = 'envoyé' if outcome == 'sent' else 'déposé dans vos Brouillons Outlook (à envoyer vous-même)'
-        trace = (f"{CREDENTIALS_MARK} · Temporary Access Pass {how.split(' (')[0]} au {args['kind']} via Work IQ · "
-                 f"valable le {long_date(start.date())} {start:%H:%M}–{end:%H:%M} · code non conservé")
+        status, note = 'non envoyé par e-mail', ''
+        if scheduler is None:
+            note = ('Work IQ n’est pas configuré : aucun e-mail envoyé. Transmettez ce code au manager par un canal '
+                    'sûr, ou il sera remis en présentiel le jour J.')
+        else:
+            mail = (f"<p>Bonjour,</p><p>Voici les informations de première connexion de "
+                    f"<b>{html_lib.escape(args['name'])}</b> (simulation de démonstration, aucun compte réel).</p><ul>"
+                    f"<li>Identifiant : <b>{html_lib.escape(args['upn'])}</b></li><li>Temporary Access Pass (usage "
+                    f"unique) : <b>{tap}</b></li><li>{validity.capitalize()}</li></ul><p>Merci de le remettre en main "
+                    'propre le jour de l’arrivée ; il permet d’enregistrer la méthode MFA. Ne le transférez pas.</p>'
+                    '<p>Assistant d’accueil (POC)</p>')
+            try:
+                outcome = await scheduler.send_mail(to=[args['to']], subject=f"Première connexion · {args['name']}",
+                                                    html=mail)
+                status = f"envoyé au {args['kind']} via Work IQ" if outcome == 'sent' else \
+                    'déposé dans vos Brouillons Outlook (à envoyer vous-même)'
+                note = f"E-mail de première connexion {status}."
+            except WorkIQConsentRequired as exc:
+                return Reply('Connectez une fois Work IQ à votre compte, puis redemandez l’envoi. Rien n’a été envoyé '
+                             f'et aucun code n’a été généré. [Se connecter]({exc.url})')
+            except WorkIQPolicyDenied:
+                note = ('La politique Work IQ du tenant refuse l’envoi et le brouillon : aucun e-mail. Transmettez ce '
+                        'code au manager par un canal sûr, ou il sera remis en présentiel le jour J.')
+            except WorkIQUncertain:
+                status = 'envoi par e-mail non vérifiable'
+                note = ('Envoi non vérifiable : consultez vos Éléments envoyés et Brouillons Outlook avant de '
+                        'redemander (un nouvel envoi remplace ce code).')
+            except Exception as exc:  # noqa: BLE001
+                logger.warning('credentials_mail_failed: %s', type(exc).__name__)
+                note = ('Work IQ n’a pas pu envoyer l’e-mail. Transmettez ce code au manager par un canal sûr, ou il '
+                        'sera remis en présentiel le jour J.')
+            finally:
+                mail = ''  # noqa: F841 — le code n'est conservé nulle part
+        trace = (f"{CREDENTIALS_MARK} · Temporary Access Pass {status.split(' (')[0]} · affiché une seule fois aux RH"
+                 f" · {validity} · code non conservé")
         (await http.post(f"/api/tickets/{args['ticket']}/comments",
                          json={'body': trace, 'internal': False})).raise_for_status()
-        return Reply(f"E-mail de première connexion {how} pour **{args['name']}** (identifiant **{args['upn']}**). "
-                     f"Le Temporary Access Pass est valable le {long_date(start.date())} de {start:%H:%M} à "
-                     f"{end:%H:%M} ; il n’est affiché ni conservé nulle part ici. Envoi tracé dans le dossier.")
-
+        if args['kind'] == 'manager':
+            await self.desk.cards.set(manager_key(self.desk.profiles.tenant, args['ticket']), {'to': args['to']})
+        # Comme dans Entra : le code est montré une seule fois à la personne qui le crée, puis oublié.
+        reply = Reply(f"Temporary Access Pass de **{args['name']}** (identifiant **{args['upn']}**), simulé, "
+                      f"affiché une seule fois :\n\n`{tap}`\n\nUsage unique, {validity}. {note} Le code n’est conservé "
+                      'nulle part (ni historique, ni dossier, ni journal) ; l’envoi est tracé dans le dossier, sans le '
+                      'code.')
+        tap = ''  # noqa: F841
+        return reply
     # ---------------------------------------------------- réunion de remise
     async def prepare_handover(self, detail: dict[str, Any], start: datetime, end: datetime,
                                technician: tuple[str, str] | None, extra: list[str]) -> Reply:
@@ -541,3 +575,82 @@ class Approvals:
             return Reply(f'Work IQ n’a pas pu envoyer l’e-mail : [ouvrir un brouillon Outlook]({compose}).')
         return Reply('E-mail ' + ('envoyé' if outcome == 'sent' else 'déposé dans vos Brouillons Outlook')
                      + f" : « {args['subject']} ».")
+
+    # ------------------------------------------ risque détecté (routine → RH)
+    async def prepare_risk_mail(self, detail: dict[str, Any], risks: list[str], impacts: list[str]) -> Reply:
+        """E-mail d'information au manager, prêt en un clic : la routine n'a pas les droits délégués de la RH."""
+        onboarding = detail.get('onboarding') or {}
+        name = name_of({**detail['ticket'], 'onboarding': onboarding})
+        arrival = long_date(str(onboarding.get('arrivalDate') or detail['ticket'].get('arrivalDate'))[:10])
+        known = (await self.desk.cards.get(manager_key(self.desk.profiles.tenant, detail['ticket']['id'])) or {})
+        subject = f'Arrivée de {name} le {arrival} : point d’attention'
+        text = (f'Bonjour,\n\nL’assistant d’accueil a détecté un risque sur la préparation de l’arrivée de {name}, '
+                f'prévue le {arrival} :\n' + '\n'.join(f'- {r}' for r in risks)
+                + f"\n\nImpact possible le jour J : {', '.join(dict.fromkeys(impacts))}.\nLe support informatique "
+                'est informé et traite le point ; nous vous tenons au courant.\n\nL’équipe RH')
+        return await self._risk_card({'ticket': detail['ticket']['id'], 'reference': detail['ticket']['reference'],
+                                      'name': name, 'to': known.get('to') or '', 'subject': subject, 'body': text})
+
+    async def _risk_card(self, args: dict[str, Any], warning: str = '') -> Reply:
+        body = [*([text_block(warning, color='Warning')] if warning else []),
+                {'type': 'Input.Text', 'id': 'to', 'value': args['to'], 'maxLength': 254, 'style': 'Email',
+                 'label': 'Manager (adresse e-mail)', 'placeholder': 'adresse du manager'},
+                text_block(args['body'][:1500], size='Small'),
+                text_block('Envoyé avec vos droits (Work IQ) et tracé dans le dossier, sans autre modification.',
+                           isSubtle=True, size='Small')]
+        return await self._issue('risk_mail', args, 'Informer le manager', [
+            ('Dossier', f"{args['reference']} · {args['name']}"), ('Objet', args['subject'])], body,
+            confirm='Envoyer au manager', ttl=PROACTIVE_TTL)
+
+    async def _do_risk_mail(self, http, me, identity, args, *, inputs, **_):
+        to = (inputs.get('to') or args['to'] or '').strip()
+        if not EMAIL.fullmatch(to):
+            # Carte consommée : une nouvelle carte identique est proposée, rien n'a été envoyé.
+            card = await self._risk_card({**args, 'to': to}, 'Adresse e-mail du manager invalide ou absente.')
+            return Reply('Adresse du manager invalide : rien n’a été envoyé. Corrigez-la sur la nouvelle carte.',
+                         card.cards)
+        sent = await self._do_mail(http, me, identity, {'to': [to], 'subject': args['subject'], 'body': args['body']})
+        if sent.text.startswith('E-mail '):
+            await self.desk.cards.set(manager_key(self.desk.profiles.tenant, args['ticket']), {'to': to})
+            (await http.post(f"/api/tickets/{args['ticket']}/comments", json={
+                'body': 'Manager informé du risque détecté par l’assistant (e-mail via Work IQ).',
+                'internal': False})).raise_for_status()
+        return Reply(f"Manager de **{args['name']}** ({args['reference']}) : {sent.text}", sent.cards)
+
+    # ------------------------------------- demande au support (arrivant, jour J)
+    async def prepare_request(self, category: str, title: str, description: str) -> Reply:
+        wanted = fold(str(category or '')).upper()
+        code = next((c for c, label in REQUEST_CATEGORIES.items()
+                     if wanted in (c, fold(label).upper()) or wanted.startswith(c[:5])), None)
+        if code is None:
+            raise ApprovalError('Catégorie attendue : ' + ', '.join(REQUEST_CATEGORIES) + '.')
+        title = ' '.join(str(title or '').split())[:120]
+        description = str(description or '').strip()[:2000]
+        if len(title) < 3 or len(description) < 10:
+            raise ApprovalError('Titre et description (besoin, symptôme, impact, déjà essayé) requis.')
+        if SECRET_TEXT.search(f'{title}\n{description}'):
+            raise ApprovalError('La demande contient un mot de passe ou un code : retirez-le, le support ne le '
+                                'demande jamais.')
+        body = [text_block(description[:1500]),
+                text_block('Pré-remplie à partir de notre échange. La référence s’affiche une fois la demande créée ; '
+                           'le technicien est prévenu.', isSubtle=True, size='Small')]
+        return await self._issue('request', {'code': code, 'title': title, 'description': description},
+                                 'Envoyer une demande au support',
+                                 [('Catégorie', REQUEST_CATEGORIES[code]), ('Titre', title)], body,
+                                 confirm='Envoyer au support')
+
+    async def _do_request(self, http, me, identity, args, *, key, **_):
+        categories = (await http.get('/api/categories')).raise_for_status().json()
+        category = next((c for c in categories if c.get('code') == args['code'] and c.get('kind') == 'request'), None)
+        if category is None:
+            return Reply('Catégorie indisponible dans le ticketing : rien n’a été créé.')
+        result = (await http.post('/api/tickets', json={'categoryId': category['id'], 'title': args['title'],
+                                                         'description': args['description']},
+                                  headers={'Idempotency-Key': key})).raise_for_status().json()
+        if not result.get('replayed'):
+            link = await update_link(self.desk.cards, self.desk.profiles.tenant, tickets=1) or {}
+            self.desk._events.append({'kind': 'request', 'ticket': result['id'], 'reference': result['reference'],
+                                      'title': args['title'], 'who': link.get('name') or identity.name or
+                                      'le nouvel arrivant'})
+        return Reply(f"Demande **{result['reference']}** créée et transmise au support : « {args['title']} ». Le "
+                     'technicien est prévenu.')

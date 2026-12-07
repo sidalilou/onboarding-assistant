@@ -43,8 +43,10 @@ enchaîne plusieurs outils, sans relâcher les garde-fous.
    corps, ADR-006) ; il exige en outre `mcp>=2.2`, incompatible avec le SDK du serveur MCP. Le transport gagne une
    reprise bornée (lectures : 3 essais ; écritures : seulement si la requête n'a pas pu partir) et un client HTTP
    réutilisé.
-7. **Périmètre de la démo** : RH et technicien. L'espace de l'arrivant est conservé derrière `NEWCOMER_SPACE=1`
-   (désactivé par défaut) ; aucune notification ne lui est envoyée.
+7. **Périmètre de la démo** : RH et technicien pendant l'onboarding ; le jour J, l'arrivant devient un 3e rôle
+   agentique (`newcomer`, skill `support-arrivant`) incarné par le compte Teams de test, rattaché à la première
+   arrivée dont le compte est créé (désactivable par `NEWCOMER_DAY_ONE=0`). L'espace historique complet reste derrière
+   `NEWCOMER_SPACE=1` (désactivé par défaut).
 
 ## Conséquences
 

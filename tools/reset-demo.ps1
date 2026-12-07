@@ -5,7 +5,8 @@
 .DESCRIPTION
   Appelle la tâche d'invocation hébergée `pilot_reset` de l'agent :
   - supprime toutes les arrivées et demandes de démonstration persistées (retour à « aucune arrivée déclarée ») ;
-  - réarme l'accueil et le suivi proactif des collaborateurs pilotes ;
+  - réarme l'accueil et le suivi proactif des collaborateurs pilotes, et détache le compte de test arrivant de
+    l'arrivée qu'il incarnait (jour J) ;
   - invalide les cartes technicien déjà affichées.
   Les références de conversation Teams sont conservées : inutile de réinstaller l'application.
   Données fictives uniquement ; aucune action sur des comptes, droits ou équipements réels.

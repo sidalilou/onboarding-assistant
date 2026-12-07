@@ -335,13 +335,22 @@ class HRDesk(TechnicianDesk):
             # Le balayage ne renverra pas la même alerte.
             await self.cards.set_if_absent(self._alert_key(ticket['id'], KEY_BY_LABEL[event['label']]), {'at': time.time()})
         if self._plain():
+            cards: list[dict[str, Any]] = []
             if kind == 'step' and event.get('by') == 'automation':
                 lead = (f'🤖 Compte de {name} créé par l’automatisation de l’annuaire ({reference}, '
                         f"{ticket['done']}/{ticket['total']}). Prochaine étape : transmettre ses identifiants "
                         'à son manager.')
             elif kind == 'delay':
-                lead += ' Je peux rédiger la relance au support si vous le souhaitez.'
-            await send(self.owner, Reply(lead))
+                # Le technicien a déjà signalé : la RH n'a rien à relancer, le manager est informé en un clic.
+                from .agentic.approvals import IMPACTS, Approvals
+
+                impact = IMPACTS.get(KEY_BY_LABEL.get(event.get('label', '')), 'préparation du poste incomplète')
+                lead = (f"⚠️ Retard signalé par le technicien sur {reference} ({name}) : « {event.get('label', '')} » "
+                        f"— {event.get('reason', '')}. Impact pour le jour J : {impact}. L’e-mail d’information au "
+                        'manager est prêt ci-dessous.')
+                cards = (await Approvals(self, 'hr').prepare_risk_mail(
+                    detail, [f"{event.get('label', '')} : {event.get('reason', '')}"], [impact])).cards
+            await send(self.owner, Reply(lead, cards))
             await self._note(lead)
             return
         await send(self.owner, self._timeline_reply(detail, lead))
@@ -354,6 +363,8 @@ class HRDesk(TechnicianDesk):
         stats = {'checked': 0, 'alerted': 0}
         if not self.owner:
             return stats
+        if self._plain():
+            return await self._risk_sweep(send, stats)
         today = datetime.now(PARIS).date()
         async with self._client() as http:
             for row in await self._arrivals(http):
@@ -377,6 +388,64 @@ class HRDesk(TechnicianDesk):
                     else:
                         await send(self.owner, self._timeline_reply(detail, lead))
                     stats['alerted'] += 1
+        return stats
+
+    @staticmethod
+    def critical_risks(detail, today) -> list[tuple[str, str, str]]:
+        """Risques sur le chemin critique : (clé, constat, impact pour le jour J). Étape compte, matériel ou
+        logiciels en retard, ou rupture de stock dont la commande ne permet plus d'être prêt à J-5."""
+        from .agentic.approvals import IMPACTS
+        from .agentic.catalog import fold
+        from .agentic.portfolio import preparation
+
+        found = [(r.key, f'« {r.label} » attendue {r.when}, toujours ouverte', IMPACTS[r.key])
+                 for r in risks(milestones(detail, today)) if r.key in IMPACTS]
+        if any(t['key'] == 'hardware' and t['status'] != 'done' for t in detail.get('tasks') or []):
+            for item in preparation(detail, today)['materiel']:
+                if not item['disponible'] and item.get('en_retard'):
+                    key = 'stock-' + re.sub(r'[^a-z0-9]+', '-', fold(str(item['materiel']))).strip('-')
+                    found.append((key, f"{item['materiel']} en rupture : la commande devait partir avant le "
+                                       f"{short(date.fromisoformat(item['commander_avant']))}, le matériel ne sera pas "
+                                       'prêt à J-5', IMPACTS['hardware']))
+        return found
+
+    async def _risk_sweep(self, send, stats: dict[str, int]) -> dict[str, int]:
+        """Routine agentique : l'assistant détecte lui-même les risques et prévient la RH (impact sur le jour J, e-mail
+        au manager prêt en un clic) et le technicien. Une alerte par risque, sans phrase à recopier."""
+        from .agentic.approvals import Approvals
+
+        today = datetime.now(PARIS).date()
+        async with self._client() as http:
+            for row in await self._arrivals(http):
+                left = days_left({'ticket': row, 'onboarding': None}, today)
+                if row.get('requesterId') != HR_ID or left is None or not 0 <= left <= WATCH_DAYS:
+                    continue
+                detail = await self._detail(http, row['id'])
+                if detail is None:
+                    continue
+                stats['checked'] += 1
+                fresh = [r for r in self.critical_risks(detail, today)
+                         if await self.cards.set_if_absent(self._alert_key(row['id'], r[0]), {'at': time.time()})]
+                if not fresh:
+                    continue
+                name, reference, arrival = self._who(detail)
+                when = f'arrivée le {arrival}, {countdown(left)}'
+                facts, impacts = [r[1] for r in fresh], [r[2] for r in fresh]
+                lead = (f'⚠️ Risque détecté sur l’arrivée de **{name}** ({reference}, {when}) :\n'
+                        + '\n'.join(f'- {f}' for f in facts)
+                        + f"\n\nImpact pour le jour J : {', '.join(dict.fromkeys(impacts))}. Le technicien est "
+                        'prévenu. L’e-mail d’information au manager est prêt ci-dessous.')
+                try:
+                    cards = (await Approvals(self, 'hr').prepare_risk_mail(detail, facts, impacts)).cards
+                except Exception as exc:  # noqa: BLE001 — l'alerte part même sans carte
+                    logger.warning('risk_card_failed: %s', type(exc).__name__)
+                    cards = []
+                await send(self.owner, Reply(lead, cards))
+                await self._note(lead)
+                if self.on_event is not None:
+                    await self.on_event({'kind': 'risk', 'ticket': row['id'], 'reference': reference, 'name': name,
+                                         'when': when, 'risks': facts})
+                stats['alerted'] += len(fresh)
         return stats
 
     async def forget_alerts(self) -> None:

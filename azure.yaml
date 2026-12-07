@@ -61,11 +61,14 @@ services:
         value: ${AZURE_SEARCH_INDEX}
       # Work IQ : toolbox Foundry (connexion UserEntraToken) pour l'agenda délégué du technicien.
       # Orchestration : agentic (défaut, agents Harness RH et technicien) ou legacy (repli instantané, parcours
-      # déterministes). NEWCOMER_SPACE=1 réactive l'espace du nouvel arrivant (désactivé par défaut).
+      # déterministes). NEWCOMER_SPACE=1 réactive l'espace historique du nouvel arrivant pendant tout l'onboarding
+      # (désactivé par défaut) ; en mode agentic, l'espace arrivant du jour J reste actif sauf NEWCOMER_DAY_ONE=0.
       - name: ORCHESTRATION_MODE
         value: ${ORCHESTRATION_MODE}
       - name: NEWCOMER_SPACE
         value: ${NEWCOMER_SPACE}
+      - name: NEWCOMER_DAY_ONE
+        value: ${NEWCOMER_DAY_ONE}
       - name: WORKIQ_TOOLBOX_ENDPOINT
         value: ${WORKIQ_TOOLBOX_ENDPOINT}
       - name: WORKIQ_SUPPORT_CALENDARS

@@ -148,9 +148,12 @@ def test_account_simulation_gives_upn_with_homonyms_then_credentials_never_leak(
     card = run(p.hr.turn(INES, None, 'Envoie ses identifiants au manager'))
     sent = confirm(p.hr, INES, card)
     tap = re.search(r'usage unique\) : <b>([A-Za-z0-9]{12})</b>', scheduler.mails[0]['html']).group(1)
+    # Comme dans Entra : affiché une seule fois à la RH dans le résultat du clic, jamais ailleurs.
+    assert sent.text.count(tap) == 1 and 'affiché une seule fois' in sent.text and 'simulé' in sent.text
+    replay = confirm(p.hr, INES, card)
     stored = json.dumps(p.cards._data, ensure_ascii=False)
     comments = json.dumps([d.get('comments') for d in run(onboarding(p))], ensure_ascii=False)
-    for place in (card.text, json.dumps(card.cards, ensure_ascii=False), sent.text, stored, comments, caplog.text):
+    for place in (card.text, json.dumps(card.cards, ensure_ascii=False), replay.text, stored, comments, caplog.text):
         assert tap not in place
     assert 'Identifiants transmis (simulation)' in comments and 'code non conservé' in comments
 
@@ -203,3 +206,138 @@ def test_catalog_upn_profiles_and_stock():
     rows = stock_check(PROFILES['finance'], TODAY + timedelta(days=10), TODAY)
     screen = next(r for r in rows if r['materiel'].startswith('Écran 27'))
     assert screen['disponible'] is False and screen['commander_avant'] < (TODAY + timedelta(days=5)).isoformat()
+
+
+def test_routine_detects_the_risk_itself_and_warns_hr_manager_and_technician_once():
+    scheduler = FakeScheduler()
+    soon = (TODAY + timedelta(days=6)).isoformat()
+    model = ScriptedModel([('declarer_arrivees', batch(('Jordan Martin', soon, 'Comptabilité')))])
+    p = agentic(model, scheduler)
+    confirm(p.hr, INES, run(p.hr.turn(INES, None, 'Déclare Jordan')))
+    run(settle(p))
+    before_hr, before_tech = len(p.inbox[INES.object_id]), len(p.inbox[ALAN.object_id])
+    stats = run(p.hr.sweep(p.send))
+    alerts = p.inbox[INES.object_id][before_hr:]
+    assert stats['alerted'] >= 1 and len(alerts) == 1
+    alert = alerts[0]
+    assert 'Risque détecté' in alert.text and 'Impact pour le jour J' in alert.text and 'Écran 27' in alert.text
+    assert not re.search(r'(?i)demandez-moi|dites «|relancez', alert.text)
+    inputs = [b for b in alert.cards[0]['body'] if b.get('type') == 'Input.Text']
+    assert [i['id'] for i in inputs] == ['to'] and 'valable 3 jours' in json.dumps(alert.cards, ensure_ascii=False)
+    tech_alerts = p.inbox[ALAN.object_id][before_tech:]
+    assert len(tech_alerts) == 1 and 'Risque détecté par l’assistant' in tech_alerts[0].text
+    assert 'Risque détecté' in run(p.cards.get(history_key(INES.object_id)))['turns'][-1][1]
+    # Une alerte par risque : la routine suivante ne répète rien.
+    run(p.hr.sweep(p.send))
+    assert len(p.inbox[INES.object_id]) == before_hr + 1 and len(p.inbox[ALAN.object_id]) == before_tech + 1
+    # Adresse absente : rien n'est envoyé, une nouvelle carte est proposée ; puis envoi en un clic.
+    retry = confirm(p.hr, INES, alert, to='')
+    assert 'invalide' in retry.text and retry.cards and scheduler.mails == []
+    done = confirm(p.hr, INES, retry, to='manager.compta@contoso.example')
+    assert 'E-mail envoyé' in done.text and scheduler.mails[0]['to'] == ['manager.compta@contoso.example']
+    assert 'Jordan Martin' in scheduler.mails[0]['subject']
+    comments = json.dumps([d.get('comments') for d in run(onboarding(p))], ensure_ascii=False)
+    assert 'Manager informé du risque' in comments
+
+
+def test_tap_is_shown_once_to_hr_even_without_work_iq():
+    model = ScriptedModel([('declarer_arrivees', batch(('Jordan Martin', D1, 'Comptabilité')))],
+                          [('simuler_creation_compte', {'personne': 'Jordan'})],
+                          [('envoyer_identifiants', {'personne': 'Jordan', 'email_destinataire':
+                                                     'manager@contoso.example'})])
+    p = agentic(model)
+    confirm(p.hr, INES, run(p.hr.turn(INES, None, 'Déclare Jordan')))
+    confirm(p.hr, INES, run(p.hr.turn(INES, None, 'Simule son compte')))
+    card = run(p.hr.turn(INES, None, 'Envoie ses identifiants'))
+    sent = confirm(p.hr, INES, card)
+    tap = re.search(r'`([A-Za-z0-9]{12})`', sent.text).group(1)
+    assert 'Work IQ n’est pas configuré' in sent.text and 'affiché une seule fois' in sent.text
+    assert tap not in json.dumps(p.cards._data, ensure_ascii=False) and tap not in confirm(p.hr, INES, card).text
+
+
+def newcomer_space(p, model):
+    from pathlib import Path
+
+    from agent.knowledge import MarkdownKnowledgeBase
+    from agent.newcomer_desk import NewcomerDesk
+    from test_hr_pilot import CAMILLE
+
+    agent = DeskAgent(lambda: model, p.cards,
+                      knowledge=MarkdownKnowledgeBase(Path(__file__).resolve().parents[1] / 'knowledge'))
+    p.hr.agent = p.tech.agent = agent
+    desk = NewcomerDesk(p.hr.profiles, URL, p.cards, transport=p.transport)
+    desk.agent = agent
+    desk.on_event = lambda event: p.tech.alert(event, p.send)
+    return desk, CAMILLE
+
+
+def test_day_one_newcomer_space_answers_from_docs_and_turns_a_problem_into_a_prefilled_ticket():
+    from agent.agentic.dayone import current_link, update_link
+    from agent.newcomer_desk import CLOSED
+
+    model = ScriptedModel([('declarer_arrivees', batch(('Jordan Martin', D1, 'Comptabilité'),
+                                                       ('Inès Diallo', D2, 'Support')))],
+                          [('simuler_creation_compte', {'personne': 'Jordan'})],
+                          [('simuler_creation_compte', {'personne': 'Inès'})])
+    p = agentic(model)
+    desk, jordan = newcomer_space(p, model)
+    assert run(desk.turn(jordan, None, 'bonjour')).text == CLOSED  # pas de poste avant le jour J
+    confirm(p.hr, INES, run(p.hr.turn(INES, None, 'Déclare Jordan et Inès')))
+    confirm(p.hr, INES, run(p.hr.turn(INES, None, 'Simule le compte de Jordan')))
+    confirm(p.hr, INES, run(p.hr.turn(INES, None, 'Simule le compte d’Inès')))
+    run(settle(p))
+    # Le compte de test arrivant incarne la première arrivée dont le compte est créé, sans nom figé dans le code.
+    link = run(current_link(p.cards, p.hr.profiles.tenant))
+    assert link['name'] == 'Jordan Martin'
+    assert run(desk.turn(jordan, None, 'bonjour')).text == CLOSED and not run(desk.greet(p.send))
+    run(update_link(p.cards, p.hr.profiles.tenant, day_one=True))  # déclencheur de démo « passer au jour J »
+    assert run(desk.greet(p.send)) and not run(desk.greet(p.send))
+    welcome = p.inbox[jordan.object_id]
+    assert len(welcome) == 1 and 'Bonjour Jordan !' in json.dumps(welcome[0].cards, ensure_ascii=False)
+    assert run(desk.turn(jordan, None, None)).text == ''  # installation : accueil déjà envoyé
+    model.steps[:] = [[('rechercher_documentation', {'question': 'se connecter au VPN'})], 'Lancez le client VPN.',
+                      [('mon_arrivee', {})], 'Votre arrivée est suivie.',
+                      [('preparer_demande_support', {'categorie': 'WORKSTATION', 'titre': 'VPN : délai dépassé',
+                                                     'description': 'Le VPN affiche « délai dépassé » à l’hôtel ; '
+                                                                    'client et poste redémarrés.'})]]
+    run(desk.turn(jordan, None, 'Comment me connecter au VPN ?'))
+    assert any('Accès à distance et VPN' in str(r) and 'acces-distant-vpn.md' in str(r) for r in model.results)
+    run(desk.turn(jordan, None, 'Où en est mon arrivée ?'))
+    view = next(str(r) for r in model.results if 'identifiant' in str(r))
+    assert f'jordan.martin@{DOMAIN}' in view and 'Compte créé (simulation)' not in view
+    assert 'dossier_arrivee' not in model.tools_seen[-1] and 'preparer_demande_support' in model.tools_seen[-1]
+    before = len(p.inbox[ALAN.object_id])
+    card = run(desk.turn(jordan, None, 'Le VPN ne marche toujours pas'))
+    assert len(card.cards) == 1 and not re.search(r'POC-\d+', card.text)
+    assert 'Poste de travail' in json.dumps(card.cards, ensure_ascii=False)
+    created = confirm(desk, jordan, card)
+    run(settle(p))
+    run(desk.drain())
+    assert re.search(r'POC-\d+', created.text) and 'transmise au support' in created.text
+    assert any('Nouvelle demande' in r.text and 'VPN' in r.text for r in p.inbox[ALAN.object_id][before:])
+    stats = run(current_link(p.cards, p.hr.profiles.tenant))
+    assert stats['tickets'] == 1 and stats['questions'] == 3
+
+
+def test_day_one_trigger_embodies_the_first_arrival_with_an_account_and_welcomes_once():
+    import pytest as _pytest
+
+    from agent.hosting.server import day_one, newcomer_status
+
+    model = ScriptedModel([('declarer_arrivees', batch(('Jordan Martin', D1, 'Comptabilité')))],
+                          [('simuler_creation_compte', {'personne': 'Jordan'})])
+    p = agentic(model)
+    desk, jordan = newcomer_space(p, model)
+    holder = {'newcomer': desk, 'conversations': p.cards, 'profiles': p.hr.profiles, 'technician': p.tech,
+              'send': p.send}
+    confirm(p.hr, INES, run(p.hr.turn(INES, None, 'Déclare Jordan')))
+    with _pytest.raises(LookupError):
+        run(day_one(holder))  # aucun compte créé : personne à incarner
+    confirm(p.hr, INES, run(p.hr.turn(INES, None, 'Simule son compte')))
+    run(p.cards.delete('newcomer-link:' + p.hr.profiles.tenant))  # lien effacé (comme par le reset)
+    first = run(day_one(holder))
+    assert first['linked'].startswith('POC-') and first['welcomeSent'] and not first['alreadyWelcomed']
+    again = run(day_one(holder))
+    assert not again['welcomeSent'] and again['alreadyWelcomed'] and len(p.inbox[jordan.object_id]) == 1
+    status = run(newcomer_status(holder))
+    assert status['open'] and status['linked'] == first['linked']

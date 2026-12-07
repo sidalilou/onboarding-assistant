@@ -23,20 +23,24 @@ description: Règles métier du parcours d'arrivée côté RH (échéances J-7 �
 - La réunion de remise se propose quand le PC est prêt (matériel et logiciels). Un créneau proposé n'est jamais
   « confirmé » : il le devient seulement quand l'accord de l'arrivant est obtenu (téléphone, adresse personnelle,
   manager) et enregistré par les RH.
-- L'arrivant n'a pas de poste pendant l'onboarding : il ne reçoit rien dans l'assistant ; son manager ou son adresse
-  personnelle reçoit les informations utiles.
+- L'arrivant n'a pas de poste pendant l'onboarding : son manager ou son adresse personnelle reçoit les
+  informations utiles. Le jour J, avec son poste, l'assistant l'accueille dans Teams (une seule fois), répond à ses
+  questions depuis la documentation validée et transforme ses problèmes en demandes au support pré-remplies.
 - Aucun mot de passe : un Temporary Access Pass (TAP) à usage unique, valable le jour J de 8 h à 16 h, est envoyé
-  par e-mail au manager après approbation. Il n'est jamais affiché dans la conversation.
+  par e-mail au manager après approbation et affiché une seule fois à la RH au clic (jamais conservé).
 
 ## Organiser la réunion de remise
 1. Chercher les créneaux communs RH + technicien (`creneaux_remise`).
 2. Proposer l'un d'eux (`proposer_reunion_remise`) ; l'invitation part après confirmation sur la carte.
 3. Enregistrer ensuite l'accord de l'arrivant quand les RH l'ont obtenu.
 
-## Escalade
-- Étape sur le chemin critique (compte, matériel, logiciels) dépassée : relancer le support avec un message factuel
-  (étape, échéance dépassée, date d'arrivée, demande de date de résolution).
-- Arrivée à J-3 sans logiciels ou à J-1 sans réunion de remise : prévenir le manager (e-mail préparé, à approuver).
+## Risques et escalade
+- La routine détecte elle-même les risques du chemin critique (étape compte, matériel ou logiciels en retard,
+  rupture de stock qui empêche d'être prêt à J-5) : la RH reçoit l'alerte avec l'impact sur le jour J et l'e-mail
+  d'information au manager prêt sur une carte ; le technicien est prévenu en même temps. Une alerte par risque.
+- La RH n'a donc pas à relancer le support pour un risque déjà signalé. Une relance reste possible sur demande
+  (message factuel : étape, échéance dépassée, date d'arrivée, demande de date de résolution).
+- Arrivée à J-1 sans réunion de remise : prévenir le manager (e-mail préparé, à approuver).
 
 ## Modèle de relance
 « Bonjour, l'étape <étape> du dossier <référence> (<personne>, arrivée le <date>) était attendue le <échéance>.

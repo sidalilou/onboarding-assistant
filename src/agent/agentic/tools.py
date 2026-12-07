@@ -35,11 +35,14 @@ READ_TOOLS = {
     'technician': ('portefeuille_arrivees', 'dossier_arrivee', 'journal_dossier', 'preparation_poste',
                    'file_preparations', 'file_support', 'consulter_demande', 'rechercher_documentation',
                    'rechercher_microsoft365'),
+    # Jour J : son seul dossier (aucun paramètre, donc aucun autre dossier), la documentation validée, ses demandes.
+    'newcomer': ('mon_arrivee', 'rechercher_documentation', 'mes_demandes'),
 }
 WRITE_TOOLS = {
     'hr': ('declarer_arrivees', 'simuler_creation_compte', 'envoyer_identifiants', 'proposer_reunion_remise',
            'enregistrer_accord_arrivant', 'relancer_support', 'preparer_invitation', 'preparer_email'),
     'technician': ('simuler_creation_compte', 'valider_etape', 'signaler_retard', 'preparer_invitation'),
+    'newcomer': ('preparer_demande_support',),
 }
 
 
@@ -274,7 +277,34 @@ class DeskToolbox:
                                  for s, e in slots]}
         return await self._read('creneaux_remise', run)
 
+    async def mon_arrivee(self) -> str:
+        """Votre propre dossier d'arrivée (vue collaborateur) : date, identifiant, étapes et rendez-vous de remise.
+        Jamais d'échange interne des RH ou du support."""
+        async def run():
+            view = await self.desk.case_view()
+            return view or {'erreur': 'aucun dossier d’arrivée n’est rattaché à votre compte'}
+        return await self._read('mon_arrivee', run)
+
+    async def mes_demandes(self) -> str:
+        """Vos demandes au support (référence, titre, statut), la plus récente en premier."""
+        async def run():
+            rows = (await self.http.get('/api/tickets')).raise_for_status().json()
+            return [{'reference': r['reference'], 'titre': r['title'], 'statut': r.get('status'),
+                     'maj': r.get('updatedAt')} for r in rows if r.get('kind') == 'request'][:10] \
+                or {'resultat': 'aucune demande'}
+        return await self._read('mes_demandes', run)
+
     # ------------------------------------------------- écriture (approbation)
+    async def preparer_demande_support(
+            self, categorie: Annotated[str, Field(description='WORKSTATION (poste, logiciel, VPN, accès), HARDWARE '
+                                                              '(matériel) ou QUESTION')],
+            titre: Annotated[str, Field(description='Titre court du problème')],
+            description: Annotated[str, Field(description='Besoin, symptôme ou message d’erreur, impact, déjà '
+                                                          'essayé (sans aucun mot de passe)')]) -> Reply:
+        """Prépare une demande au support pré-remplie depuis la conversation. Carte de confirmation ; la référence
+        n'existe qu'après la création."""
+        return await self.approvals.prepare_request(categorie, titre, description)
+
     async def declarer_arrivees(self, arrivees: list[ArrivalInput]) -> Reply:
         """Déclare une ou plusieurs arrivées (lot possible). Affiche un aperçu à confirmer ; rien n'est créé avant."""
         items = [a.model_dump() if isinstance(a, BaseModel) else dict(a) for a in arrivees or []]
@@ -291,8 +321,9 @@ class DeskToolbox:
                                    type_destinataire: Annotated[str, Field(description='manager ou adresse '
                                                                                        'personnelle')] = 'manager'
                                    ) -> Reply:
-        """Prépare l'envoi par e-mail (Work IQ) du Temporary Access Pass de première connexion. Le code est généré à
-        l'envoi approuvé et n'est jamais affiché ni conservé."""
+        """Prépare l'envoi par e-mail (Work IQ) du Temporary Access Pass de première connexion. Le code est généré au
+        clic de confirmation, affiché une seule fois à la RH dans le résultat du clic et jamais conservé ; tu ne le
+        vois jamais."""
         return await self.approvals.prepare_credentials(await self._case(personne), email_destinataire,
                                                         type_destinataire)
 

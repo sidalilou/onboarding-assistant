@@ -539,6 +539,11 @@ class TechnicianDesk:
         if task is None or task['status'] != 'done':
             raise ValueError('Automatisation non vérifiable.')
         name, reference, _ = self._who(detail)
+        if self.agent is not None:
+            from .agentic.dayone import link_on_account
+
+            # Premier compte créé : le compte Teams de test « arrivant » incarne cette arrivée le jour J.
+            await link_on_account(self, detail)
         self._changed = True
         self._events.append({'kind': 'step', 'ticket': case_id, 'label': LABELS['account'], 'key': 'account',
                              'by': 'automation', 'reference': reference, 'name': name})
@@ -595,8 +600,8 @@ class TechnicianDesk:
         """Notification proactive au technicien : arrivée déclarée, relance ou réunion de remise (RH), compte créé
         par l'automatisation, réponse du nouvel arrivant au créneau, nouvelle demande."""
         kind, ticket_id = event.get('kind'), event.get('ticket')
-        if kind not in ('arrival', 'follow', 'request', 'account', 'handover', 'handover_answer') or not isinstance(
-                ticket_id, str):
+        if kind not in ('arrival', 'follow', 'request', 'account', 'handover', 'handover_answer', 'risk') or \
+                not isinstance(ticket_id, str):
             return
         if kind == 'handover' and event.get('by') != 'hr':
             return  # Proposition faite depuis cet espace (repli) : rien à se notifier.
@@ -616,6 +621,9 @@ class TechnicianDesk:
                           f"{event.get('note') or 'merci de faire le point sur les étapes en retard.'}",
                 'account': f"🤖 Compte de {name} créé par l’automatisation de l’annuaire (J-{ACCOUNT_DAYS}, "
                            f"{reference}) : la préparation du matériel peut commencer.",
+                'risk': f"⚠️ Risque détecté par l’assistant sur l’arrivée de {name} ({reference}, "
+                        f"{event.get('when', '')}) : {' ; '.join(event.get('risks') or [])}. Les RH sont prévenues "
+                        'et l’information du manager est prête de leur côté.',
                 'handover': f"📅 Les RH proposent la réunion de remise du PC à {name} : {event.get('label', '')} "
                             f"({reference}). Vous y êtes invité ; en attente de la réponse de {name}.",
                 'handover_answer': (
@@ -1162,6 +1170,8 @@ class TechnicianDesk:
                'service et stock, procédures, validation des étapes, retards à signaler aux RH.')
     GREETINGS = re.compile(r'^\s*(bonjour|salut|hello|aide|help|menu|d[ée]marrer|start)\s*[.!?]*\s*$',
                            re.I)
+    # « Réinitialiser… » : réinitialisation de démo (parcours historique) ; l'arrivant parle de son mot de passe.
+    RESET_TO_LEGACY = True
 
     async def _agentic(self, http: httpx.AsyncClient, me: dict[str, Any], identity: UserIdentity, data,
                        text: str | None) -> Reply | None:
@@ -1188,7 +1198,7 @@ class TechnicianDesk:
             else:
                 return None
         text = (text or '').strip()
-        if RESET_WORDS.search(text):
+        if self.RESET_TO_LEGACY and RESET_WORDS.search(text):
             return None
         if not text or self.GREETINGS.match(text):
             return self.welcome(identity)

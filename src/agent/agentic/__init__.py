@@ -22,3 +22,9 @@ def orchestration_mode() -> str:
 def newcomer_space_enabled() -> bool:
     """Espace du nouvel arrivant : désactivé par défaut (il n'a pas de poste pendant l'onboarding)."""
     return os.getenv('NEWCOMER_SPACE', '').strip() == '1'
+
+
+def newcomer_day_one_enabled() -> bool:
+    """Espace arrivant agentique du jour J (poste remis) : actif par défaut en mode agentic, `NEWCOMER_DAY_ONE=0`
+    pour le couper. Il ne remplace pas l'espace historique `NEWCOMER_SPACE=1`."""
+    return os.getenv('NEWCOMER_DAY_ONE', '').strip() != '0' and not newcomer_space_enabled()
