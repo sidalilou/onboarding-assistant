@@ -229,6 +229,13 @@ def test_teams_routes_hr_to_its_own_space_and_refuses_cross_profile_actions(monk
         await handlers['message'](context, None)
         assert 'Espace RH' in json.dumps(context.send_activity.await_args.args[0].cards, ensure_ascii=False)
         assert (await p.cards.get('desk-conversation:' + INES.object_id))['conversation']['id'] == 'teams-1to1'
+        # Ouverture d'un fil Copilot (installationUpdate puis membersAdded) : aucun écran d'accueil en double.
+        sent = context.send_activity.await_count
+        context.activity = {**copilot, 'type': 'installationUpdate', 'action': 'add', 'recipient': {'id': 'bot'},
+                            'members_added': [{'id': 'bot'}]}
+        await handlers['installationUpdate'](context, None)
+        await handlers['membersAdded'](context, None)
+        assert context.send_activity.await_count == sent
         context.activity = {**copilot, 'channelId': 'msteams'}  # Vrai groupe Teams : refusé.
         await handlers['message'](context, None)
         assert 'identifier' in context.send_activity.await_args.args[0]

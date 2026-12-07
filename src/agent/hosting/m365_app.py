@@ -310,16 +310,27 @@ def register_handlers(
         identity = await safe_identity(context)
         if identity is None:
             return
-        if identity.object_id in desks:
-            # Une installation Teams émet installationUpdate ET membersAdded : un seul écran.
+        if (_get(context.activity, 'channel_id') or _get(context.activity, 'channelId')) == COPILOT_CHANNEL:
+            # Ouverture d'un fil Copilot : pas d'accueil ni de référence proactive (le push reste dans Teams) ;
+            # les démarreurs du manifeste et « bonjour » suffisent.
+            return
+        desk = desks.get(identity.object_id)
+        if desk is not None:
+            # Une installation Teams émet installationUpdate ET membersAdded, parfois sur deux sessions hébergées
+            # différentes : un seul écran, dédupliqué dans le stockage partagé (et en mémoire en repli).
             now = time.monotonic()
             if now - install_screens.get(identity.object_id, float('-inf')) < 60:
                 return
             install_screens[identity.object_id] = now
+            cards = getattr(desk, 'cards', None)
+            if cards is not None and hasattr(cards, 'set_if_absent'):
+                try:
+                    if not await cards.set_if_absent(f'install-screen:{identity.object_id}:{int(time.time() // 120)}',
+                                                     {'at': time.time()}):
+                        return
+                except Exception:  # noqa: BLE001 — la déduplication ne doit jamais bloquer l'accueil
+                    logger.warning("install_dedupe_failed")
         if await technician_turn(context, identity, install=True) or not newcomer_space:
-            return
-        if (_get(context.activity, 'channel_id') or _get(context.activity, 'channelId')) == COPILOT_CHANNEL:
-            # Ouverture d'un fil Copilot : pas d'accueil ni de référence proactive (le push reste dans Teams).
             return
         await prepare()
         await assistant.on_installation(identity, _reference_dict(context.activity), TurnSink(context))

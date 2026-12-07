@@ -17,6 +17,8 @@ from .catalog import account_from_comments, credentials_sent, fold, profile_for,
 
 TECHNICAL = ('hardware', 'software', 'pc_handover', 'charter')
 MAX_CASES = 25
+# Dossier figé du premier jalon (parcours historique à boutons) : hors portefeuille agentique.
+LEGACY_FIXTURES = frozenset({'POC-10'})
 
 
 class NotFound(LookupError):
@@ -39,7 +41,8 @@ class Portfolio:
 
     async def rows(self) -> list[dict[str, Any]]:
         rows = (await self.http.get('/api/tickets', params=self._params())).raise_for_status().json()
-        arrivals = [r for r in rows if r.get('kind') == 'onboarding' and r.get('status') not in ('resolved', 'closed')]
+        arrivals = [r for r in rows if r.get('kind') == 'onboarding' and r.get('status') not in ('resolved', 'closed')
+                    and r.get('reference') not in LEGACY_FIXTURES]
         arrivals.sort(key=lambda r: r.get('arrivalDate') or '9999')
         return arrivals[:MAX_CASES]
 

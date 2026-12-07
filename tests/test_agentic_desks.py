@@ -79,8 +79,8 @@ def confirm(desk, identity, reply, **inputs):
 
 async def onboarding(p):
     async with httpx.AsyncClient(base_url=URL, transport=p.transport, headers={'X-User-Object-Id': ALAN.object_id}) as h:
-        # Hors dossier d'arrivée déjà présent dans le jeu de données du bouchon.
-        return [d for d in await Portfolio(h, True).details() if d['onboarding']['name'] != 'Collaborateur POC']
+        # Le dossier figé du premier jalon (POC-10) n'entre jamais dans le portefeuille agentique.
+        return await Portfolio(h, True).details()
 
 
 def batch(*names):
@@ -188,6 +188,7 @@ def test_greeting_shows_starters_without_calling_the_model():
     prompts = [a['data']['prompt'] for a in reply.cards[0]['actions']]
     assert len(prompts) == 4 and all(a['data']['msteams']['type'] == 'imBack' for a in reply.cards[0]['actions'])
     assert p.hr.agent._client is None
+    assert reply.text == ''  # une seule bulle : la carte porte déjà le message
 
 
 def test_catalog_upn_profiles_and_stock():

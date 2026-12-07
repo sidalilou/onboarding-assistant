@@ -1157,8 +1157,8 @@ class TechnicianDesk:
         actions = [{'type': 'Action.Submit', 'title': title_, 'data': {
             'action': 'agentic_prompt', 'prompt': prompt, 'msteams': {'type': 'imBack', 'value': prompt}}}
             for title_, prompt in self.STARTERS]
-        return Reply(f'{title} {lead or self.WELCOME}', [{'type': 'AdaptiveCard', 'version': '1.5', 'body': body,
-                                                          'actions': actions}])
+        # Texte vide : la carte porte déjà le message (sinon Copilot affiche deux bulles identiques).
+        return Reply('', [{'type': 'AdaptiveCard', 'version': '1.5', 'body': body, 'actions': actions}])
 
     WELCOME = ('Je prépare avec vous les arrivées : file des préparations triée par échéance, poste selon le '
                'service et stock, procédures, validation des étapes, retards à signaler aux RH.')
