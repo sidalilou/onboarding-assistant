@@ -321,9 +321,9 @@ class DeskToolbox:
                                    type_destinataire: Annotated[str, Field(description='manager ou adresse '
                                                                                        'personnelle')] = 'manager'
                                    ) -> Reply:
-        """Prépare l'envoi par e-mail (Work IQ) du Temporary Access Pass de première connexion. Le code est généré au
-        clic de confirmation, affiché une seule fois à la RH dans le résultat du clic et jamais conservé ; tu ne le
-        vois jamais."""
+        """Prépare l'envoi par e-mail (Outlook de la RH) du Temporary Access Pass de première connexion. Le code est
+        généré au clic de confirmation, affiché une seule fois à la RH dans le résultat du clic et jamais conservé ;
+        tu ne le vois jamais."""
         return await self.approvals.prepare_credentials(await self._case(personne), email_destinataire,
                                                         type_destinataire)
 
@@ -335,7 +335,8 @@ class DeskToolbox:
                                                                                             'personnelle)')] = ()
                                       ) -> Reply:
         """Propose la réunion de remise du PC (RH + technicien) : tracée « proposée » dans le dossier et invitation
-        Outlook via Work IQ. Utiliser un créneau renvoyé par creneaux_remise."""
+        Outlook réelle (événement créé dans l'agenda de la RH, participants invités). Utiliser un créneau renvoyé par
+        creneaux_remise."""
         detail = await self._case(personne)
         start, end = (_when(debut), _when(fin))
         if self._technician_mail is None and self.desk.scheduler is not None:
@@ -371,14 +372,14 @@ class DeskToolbox:
                                   fin: Annotated[str, Field(description='Fin ISO 8601')],
                                   participants: Annotated[list[str], Field(description='Adresses e-mail')],
                                   description: Annotated[str, Field(description='Texte de l’invitation')] = '') -> Reply:
-        """Prépare une invitation Outlook (accueil du jour J, point avec le manager…) envoyée via Work IQ."""
+        """Prépare une invitation Outlook (accueil du jour J, point avec le manager…) envoyée depuis l'agenda."""
         return await self.approvals.prepare_event(objet, _when(debut), _when(fin), list(participants or []),
                                                   description)
 
     async def preparer_email(self, destinataires: Annotated[list[str], Field(description='Adresses e-mail')],
                              objet: Annotated[str, Field(description='Objet')],
                              texte: Annotated[str, Field(description='Corps du message (sans aucun secret)')]) -> Reply:
-        """Prépare un e-mail (bienvenue au manager, pack d'accueil, parrainage) envoyé via Work IQ après accord."""
+        """Prépare un e-mail (bienvenue au manager, pack d'accueil, parrainage) envoyé depuis Outlook après accord."""
         return await self.approvals.prepare_mail(list(destinataires or []), objet, texte)
 
 

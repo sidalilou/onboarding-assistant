@@ -30,7 +30,7 @@ CLIENT_ID_KEY = "CONNECTIONS__SERVICE_CONNECTION__SETTINGS__CLIENTID"
 
 INVOCATION_TASKS = ("onboarding_sweep", "demo_advance", "pilot_status", "pilot_reset", "knowledge_probe",
                     "workiq_probe", "workiq_ask_probe", "model_probe", "copilot_bridge", "itsm_e2e",
-                    "agentic_eval", "day_one")
+                    "agentic_eval", "day_one", "calendar_probe", "mail_probe")
 
 
 def probe_knowledge(knowledge: Any, query: str) -> dict[str, Any]:
@@ -319,6 +319,17 @@ def make_invocations_handler(holder: dict[str, Any], settings: Settings):  # noq
                 return JSONResponse({"task": task, "error": type(exc).__name__, "detail": str(exc)[:120]})
             # Diagnostic sans contenu : taille de la réponse et noms des documents cités seulement.
             return JSONResponse({"task": task, "chars": len(answer), "sources": [n for n, _ in sources(answer)]})
+        if task in ("calendar_probe", "mail_probe"):
+            scheduler = getattr(holder.get("hr"), "scheduler", None) or getattr(holder.get("technician"), "scheduler",
+                                                                               None)
+            if scheduler is None:
+                return JSONResponse({"task": task, "error": "workiq_disabled"}, status_code=400)
+            from azure.ai.agentserver.core import get_request_context
+
+            call_id = get_request_context().call_id or request.headers.get("x-agent-foundry-call-id")
+            result = await write_probe(scheduler, task, payload, {"x-agent-foundry-call-id": call_id} if call_id else {})
+            logger.info("invocation task=%s ok=%s", task, "error" not in result)
+            return JSONResponse({"task": task, **result})
         if task == "itsm_e2e":
             try:
                 result = await itsm_e2e(holder, settings.ticketing_api_base_url, reset=payload.get("reset") is not False)
@@ -702,6 +713,48 @@ async def itsm_e2e(holder: dict[str, Any], base_url: str, reset: bool = True) ->
     return {'itsmMode': holder.get('itsm_mode'), 'ok': all(s['ok'] for s in steps), 'steps': steps}
 
 
+async def write_probe(scheduler: Any, task: str, payload: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+    """Diagnostic des écritures déléguées, au nom de l'utilisateur qui invoque l'agent (aucune donnée métier).
+
+    `calendar_probe` : crée un vrai événement (participants facultatifs `attendees`) le lendemain à 19 h, puis
+    l'annule aussitôt (participants prévenus). `mail_probe` : envoie un e-mail de test sans secret à `to`.
+    """
+    import re
+    from datetime import datetime, time, timedelta
+
+    from ..workiq_scheduling import PARIS, WorkIQConsentRequired
+
+    email = re.compile(r'^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$')
+    toolbox = lambda endpoint: endpoint.split('/toolboxes/')[-1].split('/')[0]  # noqa: E731
+    try:
+        if task == "mail_probe":
+            to = str(payload.get("to") or "").strip()
+            if not email.fullmatch(to):
+                return {"error": "to_required"}
+            outcome, message_id = await scheduler.send_mail_detail(
+                to=[to], subject="[POC accueil] Diagnostic d’envoi d’e-mail",
+                html="<p>Test technique de l’assistant d’accueil (serveur Mail Microsoft 365). Aucun secret.</p>",
+                call_headers=headers)
+            return {"outcome": outcome, "messageId": message_id, "toolbox": toolbox(scheduler.mail_endpoint)}
+        attendees = [a.strip() for a in payload.get("attendees") or [] if email.fullmatch(str(a).strip())][:3]
+        day = datetime.now(PARIS).date() + timedelta(days=1)
+        start = datetime.combine(day, time(19, 0), PARIS)
+        event = await scheduler.create_event(
+            subject="[POC accueil] Diagnostic d’invitation (annulée aussitôt)", start=start,
+            end=start + timedelta(minutes=15), attendees=attendees, location="Diagnostic",
+            html="<p>Test technique de l’assistant d’accueil : invitation annulée automatiquement.</p>",
+            call_headers=headers)
+        cancelled = await scheduler.cancel_event(event["id"], "Test technique : invitation annulée.",
+                                                 call_headers=headers)
+        return {"eventId": event["id"], "isOrganizer": event.get("isOrganizer"), "isDraft": event.get("isDraft"),
+                "attendees": len(event.get("attendees") or []), "cancelled": cancelled,
+                "toolbox": toolbox(scheduler.calendar_endpoint)}
+    except WorkIQConsentRequired:
+        return {"error": "consent_required"}
+    except Exception as exc:  # noqa: BLE001
+        return {"error": type(exc).__name__, "detail": str(exc)[:120]}
+
+
 def workiq_mode() -> str:
     """`WORKIQ_MODE` : `toolbox` (défaut, toolboxes Foundry) ou `direct` (appel du code, jeton délégué)."""
     mode = (os.getenv('WORKIQ_MODE') or 'toolbox').strip().lower()
@@ -737,7 +790,8 @@ def workiq_factory(conversations: Any, bridge_key: str) -> tuple[Any, Any]:
     from ..workiq_scheduling import hosted_scheduler
 
     calendar = os.getenv('WORKIQ_CALENDAR_ENDPOINT', '').strip()
-    return (lambda shared=(): hosted_scheduler(endpoint, shared, calendar)), None
+    mail = os.getenv('WORKIQ_MAIL_ENDPOINT', '').strip()
+    return (lambda shared=(): hosted_scheduler(endpoint, shared, calendar, mail)), None
 
 
 def copilot_bridge_key() -> str:

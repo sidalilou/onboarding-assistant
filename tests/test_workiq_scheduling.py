@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import date, datetime, timezone
 from unittest.mock import AsyncMock
 
@@ -12,7 +13,7 @@ from agent.technician import ACTION, DOSSIER, INVITE, PLAN, PLAN_PICK, PLAN_SEND
 from agent.calendar_flow import CalendarConsentRequired
 from agent.workiq_scheduling import personal_calendar_writer
 from agent.workiq_scheduling import (Availability, WorkIQConsentRequired, WorkIQPolicyDenied, WorkIQScheduler, WorkIQUnavailable,
-                                     find_slots)
+                                     WorkIQUncertain, find_slots)
 from agent.timeline import PARIS
 from test_technician_pilot import ALAN, CAMILLE, CASE_PATH, StateService, answer_slot, instance, ticked
 from testkit import action_data, run
@@ -60,13 +61,79 @@ def test_scheduler_reads_delegated_calendars_and_refuses_foreign_identity():
         run(mcp(handler).availability(CAMILLE.object_id, CAMILLE.object_id, start, end))
 
 
-def test_scheduler_surfaces_tenant_policy_denial():
-    scheduler = mcp(lambda name, args: {'statusCode': 400, 'data': None,
-                                        'error': 'Access denied for POST /me/events. Path is not in the policy allowlist.'})
+def agent365(handler, *, calendar=True, mail=True):
+    """Toolboxes Work IQ + Agenda + Mail simulées ; handler(nom d'outil, arguments) -> (isError, texte)."""
+    calls = []
+
+    async def token():
+        return 'jeton'
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        params = json.loads(request.content)['params']
+        calls.append((params['name'], params['arguments']))
+        is_error, text = handler(params['name'], params['arguments'])
+        return httpx.Response(200, json={'jsonrpc': '2.0', 'id': 1, 'result': {
+            'isError': is_error, 'content': [{'type': 'text', 'text': text}, {'type': 'text', 'text': 'CorrelationId: x'}]}})
+
+    scheduler = WorkIQScheduler(ENDPOINT, token, transport=httpx.MockTransport(respond),
+                                calendar_endpoint=ENDPOINT.replace('/tb/', '/cal/') if calendar else '',
+                                mail_endpoint=ENDPOINT.replace('/tb/', '/mail/') if mail else '')
+    return scheduler, calls
+
+
+def test_invitation_goes_through_the_calendar_server_never_a_work_iq_write():
+    scheduler, calls = agent365(lambda name, args: (True, 'Access denied by policy for this operation.'))
     start = datetime(2026, 12, 1, 9, tzinfo=UTC)
     with pytest.raises(WorkIQPolicyDenied):
         run(scheduler.invite(subject='s', html='h', start=start, end=start, attendee=('C', 'c@test'),
                              location='l', transaction_id='t'))
+    assert [n for n, _ in calls] == ['calendar___CreateEvent']
+    # Sans serveur Agenda : aucune écriture Work IQ de secours, l'appelant bascule sur le lien pré-rempli.
+    bare, bare_calls = agent365(lambda name, args: (False, '{}'), calendar=False)
+    with pytest.raises(WorkIQUnavailable):
+        run(bare.invite(subject='s', html='h', start=start, end=start, attendee=('C', 'c@test'), location='l',
+                        transaction_id='t'))
+    assert bare_calls == []
+
+
+def test_created_event_without_readable_id_is_uncertain_not_sent():
+    scheduler, _ = agent365(lambda name, args: (False, 'Event created successfully.'))
+    start = datetime(2026, 12, 1, 9, tzinfo=UTC)
+    with pytest.raises(WorkIQUncertain):
+        run(scheduler.create_event(subject='s', start=start, end=start, attendees=['c@test']))
+
+
+def test_mail_is_sent_by_the_mail_server_with_the_callers_rights():
+    sent = {'message': 'Email sent successfully.', 'data': {'messageId': 'msg-1', 'sent': True}}
+    scheduler, calls = agent365(lambda name, args: (False, 'Done.\n' + json.dumps(sent)))
+    assert run(scheduler.send_mail_detail(to=['m@test'], subject='Première connexion', html='<p>x</p>')) == \
+        ('sent', 'msg-1')
+    (name, args), = calls
+    assert name == 'mail___SendEmailWithAttachments' and args['to'] == ['m@test'] and args['contentType'] == 'HTML'
+
+
+def test_mail_refused_falls_back_to_a_draft_and_never_logs_the_secret(caplog):
+    caplog.set_level(logging.DEBUG)
+
+    def handler(name, args):
+        if name == 'mail___SendEmailWithAttachments':
+            return True, f"Access denied by policy. Request body: {args['body']}"
+        return False, json.dumps({'message': 'Draft created successfully.', 'data': {'id': 'draft-1'}})
+
+    scheduler, calls = agent365(handler)
+    assert run(scheduler.send_mail(to=['m@test'], subject='TAP', html='<b>SECRET123456</b>')) == 'draft'
+    assert [n for n, _ in calls] == ['mail___SendEmailWithAttachments', 'mail___CreateDraftMessage']
+    assert 'SECRET123456' not in caplog.text and not any(n.startswith('workiq___') for n, _ in calls)
+
+
+def test_mail_without_proof_of_sending_is_uncertain_and_never_retried():
+    scheduler, calls = agent365(lambda name, args: (False, 'Email sent successfully.'))
+    with pytest.raises(WorkIQUncertain):
+        run(scheduler.send_mail(to=['m@test'], subject='TAP', html='x'))
+    assert len(calls) == 1
+    unconfigured, _ = agent365(lambda name, args: (False, ''), mail=False)
+    with pytest.raises(WorkIQUnavailable):
+        run(unconfigured.send_mail(to=['m@test'], subject='TAP', html='x'))
 
 
 def test_scheduler_falls_back_to_oauth_toolbox_and_surfaces_consent_link():
@@ -89,6 +156,23 @@ def test_scheduler_falls_back_to_oauth_toolbox_and_surfaces_consent_link():
         run(scheduler.availability(ALAN.object_id, CAMILLE.object_id, datetime(2026, 12, 1, tzinfo=UTC),
                                    datetime(2026, 12, 2, tzinfo=UTC)))
     assert caught.value.url == link and len(seen) == 2
+
+
+def test_whoami_skips_an_oauth_toolbox_awaiting_consent():
+    oauth = ENDPOINT.replace('/tb/', '/oauth/')
+    link = 'https://logic-swedencentral-001.consent.azure-apihub.net/login?data=abc'
+
+    async def token():
+        return 'jeton'
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if '/oauth/' in str(request.url):
+            return httpx.Response(200, json={'jsonrpc': '2.0', 'id': 1, 'error': {'code': -32006, 'message': link}})
+        return httpx.Response(200, json={'jsonrpc': '2.0', 'id': 1, 'result': {'structuredContent': {
+            'results': [{'statusCode': 200, 'data': {'id': 'me'}}]}}})
+
+    scheduler = WorkIQScheduler((oauth, ENDPOINT), token, transport=httpx.MockTransport(respond))
+    assert run(scheduler.whoami({})) == {'statusCode': 200, 'id': 'me'}
 
 
 def test_calendar_server_finds_common_slots_and_creates_the_invitation():

@@ -40,6 +40,7 @@ WORKIQ_SERVER_URL = 'https://workiq.svc.cloud.microsoft/mcp'
 # Work IQ (application Microsoft) et Agent Tools (serveurs MCP Microsoft 365).
 WORKIQ_SCOPE = 'api://workiq.svc.cloud.microsoft/.default'
 CALENDAR_SCOPE = 'api://ea9ffc3e-8a23-4a7d-836d-234d7c7565c1/McpServers.Calendar.All'
+MAIL_SCOPE = 'api://ea9ffc3e-8a23-4a7d-836d-234d7c7565c1/McpServers.Mail.All'
 STATE_TTL = 600
 REFRESH_MARGIN = 120
 UUID = re.compile('[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
@@ -60,6 +61,10 @@ class StateError(Exception):
 
 def calendar_server_url(tenant_id: str) -> str:
     return f'https://agent365.svc.cloud.microsoft/agents/tenants/{tenant_id}/servers/mcp_CalendarTools'
+
+
+def mail_server_url(tenant_id: str) -> str:
+    return f'https://agent365.svc.cloud.microsoft/agents/tenants/{tenant_id}/servers/mcp_MailTools'
 
 
 def _b64(data: bytes) -> str:

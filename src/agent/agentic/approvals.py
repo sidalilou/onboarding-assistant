@@ -267,9 +267,9 @@ class Approvals:
                  ('Temporary Access Pass', f"généré à l’envoi, usage unique, valable le {long_date(start.date())} "
                                            f"de {start:%H:%M} à {end:%H:%M}")]
         body = [text_block('Comme dans Entra, le code est généré au clic et vous est affiché une seule fois dans la '
-                           'réponse ; il part dans l’e-mail envoyé avec vos droits (Work IQ). Il n’est conservé nulle '
-                           'part : ni historique, ni dossier, ni journal, ni carte. Si la politique du tenant refuse '
-                           'l’envoi, un brouillon est déposé dans vos Brouillons Outlook.', size='Small'),
+                           'réponse ; il part dans l’e-mail envoyé depuis votre boîte Outlook (vos droits). Il n’est '
+                           'conservé nulle part : ni historique, ni dossier, ni journal, ni carte. Si l’envoi est '
+                           'refusé, un brouillon est déposé dans vos Brouillons Outlook.', size='Small'),
                 text_block('Simulation : aucun compte ni code réel.', isSubtle=True, size='Small')]
         if credentials_sent(detail.get('comments') or []):
             body.insert(0, text_block('Des identifiants ont déjà été transmis : un nouvel envoi remplace l’ancien code.',
@@ -286,8 +286,8 @@ class Approvals:
         tap = new_tap()
         status, note = 'non envoyé par e-mail', ''
         if scheduler is None:
-            note = ('Work IQ n’est pas configuré : aucun e-mail envoyé. Transmettez ce code au manager par un canal '
-                    'sûr, ou il sera remis en présentiel le jour J.')
+            note = ('L’envoi d’e-mail n’est pas configuré : aucun e-mail envoyé. Transmettez ce code au manager par un '
+                    'canal sûr, ou il sera remis en présentiel le jour J.')
         else:
             mail = (f"<p>Bonjour,</p><p>Voici les informations de première connexion de "
                     f"<b>{html_lib.escape(args['name'])}</b> (simulation de démonstration, aucun compte réel).</p><ul>"
@@ -298,14 +298,14 @@ class Approvals:
             try:
                 outcome = await scheduler.send_mail(to=[args['to']], subject=f"Première connexion · {args['name']}",
                                                     html=mail)
-                status = f"envoyé au {args['kind']} via Work IQ" if outcome == 'sent' else \
+                status = f"envoyé au {args['kind']} par e-mail (depuis votre boîte Outlook)" if outcome == 'sent' else \
                     'déposé dans vos Brouillons Outlook (à envoyer vous-même)'
                 note = f"E-mail de première connexion {status}."
             except WorkIQConsentRequired as exc:
-                return Reply('Connectez une fois Work IQ à votre compte, puis redemandez l’envoi. Rien n’a été envoyé '
-                             f'et aucun code n’a été généré. [Se connecter]({exc.url})')
+                return Reply('Autorisez une fois l’envoi d’e-mails depuis votre compte, puis redemandez l’envoi. Rien '
+                             f'n’a été envoyé et aucun code n’a été généré. [Se connecter]({exc.url})')
             except WorkIQPolicyDenied:
-                note = ('La politique Work IQ du tenant refuse l’envoi et le brouillon : aucun e-mail. Transmettez ce '
+                note = ('Le serveur Mail de Microsoft 365 refuse l’envoi et le brouillon : aucun e-mail. Transmettez ce '
                         'code au manager par un canal sûr, ou il sera remis en présentiel le jour J.')
             except WorkIQUncertain:
                 status = 'envoi par e-mail non vérifiable'
@@ -313,8 +313,8 @@ class Approvals:
                         'redemander (un nouvel envoi remplace ce code).')
             except Exception as exc:  # noqa: BLE001
                 logger.warning('credentials_mail_failed: %s', type(exc).__name__)
-                note = ('Work IQ n’a pas pu envoyer l’e-mail. Transmettez ce code au manager par un canal sûr, ou il '
-                        'sera remis en présentiel le jour J.')
+                note = ('L’e-mail n’a pas pu être envoyé. Transmettez ce code au manager par un canal sûr, ou il sera '
+                        'remis en présentiel le jour J.')
             finally:
                 mail = ''  # noqa: F841 — le code n'est conservé nulle part
         trace = (f"{CREDENTIALS_MARK} · Temporary Access Pass {status.split(' (')[0]} · affiché une seule fois aux RH"
@@ -340,15 +340,19 @@ class Approvals:
             raise ApprovalError('Le rendez-vous de remise est déjà confirmé.')
         if start <= datetime.now(timezone.utc) or end <= start or end - start > timedelta(hours=4):
             raise ApprovalError('Créneau futur de 4 heures au plus attendu.')
-        emails = [e for e in dict.fromkeys(extra) if EMAIL.fullmatch(e)][:4]
+        # Manager connu (identifiants ou risque déjà envoyés) : invité d'office, visible sur la carte avant le clic.
+        manager = (await self.desk.cards.get(manager_key(self.desk.profiles.tenant, detail['ticket']['id'])) or {})
+        emails = [e.strip() for e in dict.fromkeys([*extra, manager.get('to') or ''])
+                  if EMAIL.fullmatch(e.strip()) and (not technician or e.strip().lower() != technician[1].lower())][:4]
         name = name_of({**detail['ticket'], 'onboarding': detail.get('onboarding') or {}})
         who = ['Vous (organisatrice)', f'technicien ({technician[1]})' if technician else 'technicien (prévenu dans Teams)']
         who += emails
         facts = [('Dossier', f"{detail['ticket']['reference']} · {name}"), ('Créneau', slot_label(start, end)),
                  ('Participants', ' · '.join(who)), ('Lieu', LOCATION)]
         body = [text_block('Le créneau est tracé dans le dossier comme « proposé » (jamais confirmé avant l’accord de '
-                           'l’arrivant, que vous pourrez enregistrer ensuite). L’invitation Outlook part avec vos '
-                           'droits via Work IQ ; à défaut, une invitation pré-remplie est proposée.', size='Small')]
+                           'l’arrivant, que vous pourrez enregistrer ensuite). Au clic, un vrai événement est créé dans '
+                           'votre agenda Outlook et les participants reçoivent l’invitation ; si l’agenda refuse, un '
+                           'lien d’invitation pré-remplie vous est donné, à envoyer vous-même.', size='Small')]
         return await self._issue('handover', {
             'ticket': detail['ticket']['id'], 'version': (detail.get('onboarding') or {}).get('version'),
             'start': start.isoformat(), 'end': end.isoformat(), 'name': name,
@@ -376,24 +380,29 @@ class Approvals:
                           description: str) -> Reply:
         compose = outlook_compose_link(subject=subject, body=description, start=start, end=end,
                                        attendees=attendees, location=LOCATION)
-        manual = lambda reason: Reply(f'{reason} [Ouvrir l’invitation pré-remplie dans Outlook]({compose})')  # noqa: E731
+        # Repli explicite : rien n'est parti, la personne envoie elle-même l'invitation pré-remplie.
+        manual = lambda reason: Reply(f'{reason} Aucune invitation n’est partie : [ouvrir l’invitation pré-remplie '  # noqa: E731
+                                      f'dans Outlook]({compose}), puis cliquez « Envoyer ».')
         scheduler = self.desk.scheduler
         if scheduler is None or not attendees:
-            return manual('Invitation Outlook à envoyer vous-même (Work IQ non configuré ou aucun participant résolu).')
+            return manual('Agenda Outlook non configuré ou aucun participant résolu.')
         try:
-            await scheduler.create_event(subject=subject, start=start, end=end, attendees=attendees,
-                                         html=f'<p>{html_lib.escape(description)}</p>', location=LOCATION)
+            event = await scheduler.create_event(subject=subject, start=start, end=end, attendees=attendees,
+                                                 html=f'<p>{html_lib.escape(description)}</p>', location=LOCATION)
         except WorkIQConsentRequired as exc:
-            return Reply(f'Connectez une fois Work IQ ([se connecter]({exc.url})), ou [envoyez l’invitation '
-                         f'pré-remplie]({compose}).')
+            return Reply(f'Autorisez une fois l’accès à votre agenda ([se connecter]({exc.url})) puis redemandez ; '
+                         f'aucune invitation n’est partie. Ou [envoyez vous-même l’invitation pré-remplie]({compose}).')
         except WorkIQPolicyDenied:
-            return manual('La politique Work IQ du tenant refuse la création d’événements : invitation à envoyer vous-même.')
+            return manual('L’agenda Microsoft 365 refuse la création de l’événement.')
         except WorkIQUncertain:
             return Reply('Envoi de l’invitation non vérifiable : contrôlez votre agenda Outlook avant de réessayer.')
         except (WorkIQUnavailable, Exception) as exc:  # noqa: BLE001
             logger.warning('agentic_event_failed: %s', type(exc).__name__)
-            return manual('Work IQ n’a pas pu créer l’événement.')
-        return Reply('Invitation Outlook envoyée via Work IQ.')
+            return manual('L’agenda Outlook n’a pas pu créer l’événement.')
+        if not str((event or {}).get('id') or '').strip():
+            return Reply('Envoi de l’invitation non vérifiable : contrôlez votre agenda Outlook avant de réessayer.')
+        return Reply('Invitation Outlook envoyée : l’événement est dans votre agenda (vous organisez) et '
+                     f"{', '.join(attendees)} {'a' if len(attendees) == 1 else 'ont'} reçu l’invitation.")
 
     async def prepare_confirm_for(self, detail: dict[str, Any]) -> Reply:
         slot = handover(detail)
@@ -562,17 +571,21 @@ class Approvals:
         html = ''.join(f'<p>{html_lib.escape(line)}</p>' for line in args['body'].splitlines() if line.strip())
         scheduler = self.desk.scheduler
         if scheduler is None:
-            return Reply(f'Work IQ n’est pas configuré : [ouvrir un brouillon Outlook]({compose}).')
+            return Reply(f'L’envoi d’e-mail n’est pas configuré, rien n’est parti : [ouvrir un brouillon Outlook]'
+                         f'({compose}).')
         try:
             outcome = await scheduler.send_mail(to=args['to'], subject=args['subject'], html=html)
         except WorkIQConsentRequired as exc:
-            return Reply(f'Connectez une fois Work IQ ([se connecter]({exc.url})) puis redemandez l’envoi.')
+            return Reply(f'Autorisez une fois l’envoi d’e-mails ([se connecter]({exc.url})) puis redemandez l’envoi ; '
+                         'rien n’est parti.')
         except WorkIQPolicyDenied:
-            return Reply('La politique Work IQ du tenant refuse l’envoi : [ouvrir un brouillon Outlook pré-rempli]'
-                         f'({compose}).')
+            return Reply('Le serveur Mail de Microsoft 365 refuse l’envoi, rien n’est parti : [ouvrir un brouillon '
+                         f'Outlook pré-rempli]({compose}).')
+        except WorkIQUncertain:
+            return Reply('Envoi non vérifiable : consultez vos Éléments envoyés Outlook avant de réessayer.')
         except Exception as exc:  # noqa: BLE001
             logger.warning('agentic_mail_failed: %s', type(exc).__name__)
-            return Reply(f'Work IQ n’a pas pu envoyer l’e-mail : [ouvrir un brouillon Outlook]({compose}).')
+            return Reply(f'L’e-mail n’a pas pu être envoyé, rien n’est parti : [ouvrir un brouillon Outlook]({compose}).')
         return Reply('E-mail ' + ('envoyé' if outcome == 'sent' else 'déposé dans vos Brouillons Outlook')
                      + f" : « {args['subject']} ».")
 
@@ -596,7 +609,7 @@ class Approvals:
                 {'type': 'Input.Text', 'id': 'to', 'value': args['to'], 'maxLength': 254, 'style': 'Email',
                  'label': 'Manager (adresse e-mail)', 'placeholder': 'adresse du manager'},
                 text_block(args['body'][:1500], size='Small'),
-                text_block('Envoyé avec vos droits (Work IQ) et tracé dans le dossier, sans autre modification.',
+                text_block('Envoyé depuis votre boîte Outlook et tracé dans le dossier, sans autre modification.',
                            isSubtle=True, size='Small')]
         return await self._issue('risk_mail', args, 'Informer le manager', [
             ('Dossier', f"{args['reference']} · {args['name']}"), ('Objet', args['subject'])], body,
@@ -613,7 +626,7 @@ class Approvals:
         if sent.text.startswith('E-mail '):
             await self.desk.cards.set(manager_key(self.desk.profiles.tenant, args['ticket']), {'to': to})
             (await http.post(f"/api/tickets/{args['ticket']}/comments", json={
-                'body': 'Manager informé du risque détecté par l’assistant (e-mail via Work IQ).',
+                'body': 'Manager informé du risque détecté par l’assistant (e-mail Outlook de la RH).',
                 'internal': False})).raise_for_status()
         return Reply(f"Manager de **{args['name']}** ({args['reference']}) : {sent.text}", sent.cards)
 

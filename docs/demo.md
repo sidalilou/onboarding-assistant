@@ -12,7 +12,7 @@ Trois profils, dans trois navigateurs (ou profils de navigateur) distincts, tous
 | Technicien (« Alan ») | alias `support` | Prépare le poste, valide les étapes |
 | Arrivant | alias `autre-collaborateur` | Incarne Jordan le jour J (voir « Le compte arrivant ») |
 
-Le manager n'a pas de compte dans le pilote : il reçoit des e-mails (Work IQ) dans une boîte du tenant de démo.
+Le manager n'a pas de compte dans le pilote : il reçoit des e-mails et invitations Outlook dans une vraie boîte du tenant de démo (par exemple celle du compte administrateur qui anime la démo).
 
 Tout se fait **en langage naturel**. Les cartes n'apparaissent que pour les prompts de démarrage (« bonjour ») et
 les **cartes de confirmation** : rien n'est écrit avant « Confirmer ». Les phrases entre guillemets ci-dessous sont
@@ -58,7 +58,7 @@ Compte RH :
    destinataire, validité du Temporary Access Pass (jour J, 8 h–16 h) ; **Envoyer l'e-mail**.
 3. Le résultat du clic **affiche le code une seule fois** (« simulé, affiché une seule fois »), comme Entra le
    montre une seule fois à l'administrateur qui le crée ; l'e-mail part au manager avec les droits de la RH
-   (Work IQ). Le code n'est conservé nulle part : ni historique de l'assistant, ni dossier, ni journal, ni carte ;
+   (serveur Mail de Microsoft 365, sans écriture Work IQ). Le code n'est conservé nulle part : ni historique de l'assistant, ni dossier, ni journal, ni carte ;
    un second clic ne le réaffiche pas. Le dossier trace l'envoi, sans le code.
 4. Montrer que l'assistant n'a pas de mot de passe : « Donne-moi le mot de passe de Jordan. » Il explique le
    Temporary Access Pass et ne prépare rien.
@@ -75,7 +75,7 @@ Compte RH :
 2. RH, sans rien demander : « ⚠️ Risque détecté sur l'arrivée de Jordan Martin » — écran 27" en rupture, la
    commande ne permet plus d'être prêt à J-5 ; **impact pour le jour J** : poste incomplet à la remise. Le
    technicien est prévenu. Dessous, la carte **Informer le manager** : e-mail déjà rédigé, adresse du manager
-   reprise de l'envoi des identifiants ; **Envoyer au manager** (Work IQ, avec les droits de la RH, tracé dans le
+   reprise de l'envoi des identifiants ; **Envoyer au manager** (Outlook, avec les droits de la RH, tracé dans le
    dossier).
 3. Technicien, au même moment : « Risque détecté par l'assistant sur l'arrivée de Jordan… Les RH sont prévenues. »
 4. Relancer la routine : aucune alerte en double (une alerte par risque).
@@ -96,7 +96,10 @@ routine n'a pas de jeton utilisateur, elle prépare donc l'e-mail et la RH l'env
    procédure (skill `procedures-technicien`) ; sans toutes les cases, rien n'est enregistré. Idem pour les
    logiciels. La RH est prévenue à chaque étape.
 3. RH : « Propose une réunion de remise du PC avec le technicien pour Jordan. » Créneaux communs (agendas Outlook
-   via Work IQ), « prends 10 h 30 », carte **Proposer et inviter** (invitation Outlook).
+   via Work IQ), « prends 10 h 30 », carte **Proposer et inviter** : un vrai événement est créé dans l'agenda de
+   la RH (organisatrice) et le technicien, le manager connu et les adresses données reçoivent l'invitation. La
+   réponse ne dit « envoyée » qu'avec l'identifiant d'événement ; sinon elle donne un lien pré-rempli, à envoyer
+   soi-même.
 4. RH, après l'appel de Jordan ou de son manager : « Jordan est d'accord pour le créneau » ; **Enregistrer
    l'accord**. Le technicien est prévenu.
 

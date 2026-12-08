@@ -1,9 +1,16 @@
-"""Crée les connexions et toolboxes Foundry utilisées par l'agent pour Work IQ et l'agenda Microsoft 365.
+"""Crée les connexions et toolboxes Foundry utilisées par l'agent pour Work IQ, l'agenda et le courrier Microsoft 365.
 
 Connexions du projet (ARM) :
-- workiq-entra / m365-calendar : UserEntraToken (hors Teams) ;
-- workiq-mcp / m365-calendar-oauth : OAuth2 délégué (canal Teams), avec l'application Entra fournie.
-Toolboxes : onboarding-workiq-entra, onboarding-workiq-oauth, onboarding-calendar, onboarding-calendar-oauth.
+- workiq-entra / m365-calendar / m365-mail : UserEntraToken (hors Teams) ;
+- workiq-mcp / m365-calendar-oauth / m365-mail-oauth : OAuth2 délégué (canal Teams), avec l'application Entra fournie.
+Toolboxes : onboarding-workiq-{entra,oauth}, onboarding-calendar(-oauth), onboarding-mail(-oauth).
+
+Moindre privilège (permissions déléguées de l'application, consentement administrateur) :
+- Work IQ : `WorkIQAgent.Ask` seul (questions `ask` et lectures `fetch`) ; ni `WorkIQ.Read` ni `WorkIQ.Act`.
+  Outils autorisés : `fetch` et `ask` ; aucune écriture Work IQ (`create_entity`…), la politique du tenant reste
+  en lecture seule ;
+- Agent 365 Tools : `McpServers.Calendar.All` (créneaux communs, invitation) et `McpServers.Mail.All` (e-mail du
+  Temporary Access Pass), seuls scopes publiés pour ces serveurs ; outils limités à ceux que l'agent appelle.
 
 Les valeurs du projet viennent de l'environnement azd. L'application OAuth est passée en argument ; son secret
 est lu dans WORKIQ_OAUTH_CLIENT_SECRET et n'est jamais affiché.
@@ -11,8 +18,10 @@ est lu dans WORKIQ_OAUTH_CLIENT_SECRET et n'est jamais affiché.
     $env:WORKIQ_OAUTH_CLIENT_SECRET = "<secret>"
     python tools/setup_workiq.py --client-id <appId>
 
-Le script affiche les URI de redirection à ajouter à l'application Entra et renseigne WORKIQ_TOOLBOX_ENDPOINT et
-WORKIQ_CALENDAR_ENDPOINT dans l'environnement azd. Il est idempotent (une nouvelle version de toolbox par exécution).
+Le script affiche les URI de redirection à ajouter à l'application Entra et renseigne WORKIQ_TOOLBOX_ENDPOINT,
+WORKIQ_CALENDAR_ENDPOINT et WORKIQ_MAIL_ENDPOINT dans l'environnement azd (toolbox OAuth en premier : c'est la
+seule qui résout l'utilisateur dans Teams ; la toolbox Entra sert hors Teams). Il est idempotent (une nouvelle
+version de toolbox par exécution).
 
 Mode direct (`--direct`, sans toolbox) : renseigne WORKIQ_CLIENT_ID et le secret (stocké dans Key Vault au
 prochain `azd provision`) et affiche l'URI de redirection `<serveur MCP>/workiq/callback`.
@@ -31,7 +40,13 @@ ARM_API = '2025-06-01'
 WORKIQ_URL = 'https://workiq.svc.cloud.microsoft/mcp'
 WORKIQ_AUDIENCE = 'fdcc1f02-fc51-4226-8753-f668596af7f7'  # Work IQ (application Microsoft)
 AGENT_TOOLS_AUDIENCE = 'ea9ffc3e-8a23-4a7d-836d-234d7c7565c1'  # Agent Tools (serveurs MCP Microsoft 365)
-WORKIQ_TOOLS = ['fetch', 'call_function', 'create_entity', 'do_action', 'ask', 'search_paths']
+WORKIQ_SCOPE = 'api://workiq.svc.cloud.microsoft/WorkIQAgent.Ask'
+# Outils réellement appelés par l'agent : lecture seule côté Work IQ.
+WORKIQ_TOOLS = ['fetch', 'ask']
+# CancelEvent : seulement pour la tâche de diagnostic `calendar_probe` (annule son propre événement de test).
+CALENDAR_TOOLS = ['FindMeetingTimes', 'CreateEvent', 'CancelEvent']
+# Envoi du Temporary Access Pass ; brouillon (createMessage) en repli si l'envoi est refusé.
+MAIL_TOOLS = ['SendEmailWithAttachments', 'CreateDraftMessage']
 
 
 def az(*args: str, body: dict | None = None) -> dict:
@@ -94,20 +109,25 @@ def main() -> None:
                f"{env['AZURE_AI_PROJECT_NAME']}")
     endpoint = env['AZURE_AI_PROJECT_ENDPOINT'].rstrip('/')
     login = f'https://login.microsoftonline.com/{tenant}/oauth2/v2.0'
-    calendar_url = f'https://agent365.svc.cloud.microsoft/agents/tenants/{tenant}/servers/mcp_CalendarTools'
+    servers = f'https://agent365.svc.cloud.microsoft/agents/tenants/{tenant}/servers'
+    calendar_url, mail_url = f'{servers}/mcp_CalendarTools', f'{servers}/mcp_MailTools'
 
     def oauth(target: str, scope: str) -> dict:
         return {'category': 'RemoteTool', 'authType': 'OAuth2', 'target': target,
                 'authorizationUrl': f'{login}/authorize', 'tokenUrl': f'{login}/token', 'refreshUrl': f'{login}/token',
                 'scopes': [scope, 'offline_access'], 'credentials': {'clientId': args.client_id, 'clientSecret': secret}}
 
+    def entra(target: str, audience: str, scope: str = '') -> dict:
+        props = {'category': 'RemoteTool', 'authType': 'UserEntraToken', 'target': target, 'audience': audience}
+        return {**props, 'scopes': [scope]} if scope else props
+
     connections = {
-        'workiq-entra': {'category': 'RemoteTool', 'authType': 'UserEntraToken', 'target': WORKIQ_URL,
-                         'audience': WORKIQ_AUDIENCE},
-        'workiq-mcp': oauth(WORKIQ_URL, 'api://workiq.svc.cloud.microsoft/.default'),
-        'm365-calendar': {'category': 'RemoteTool', 'authType': 'UserEntraToken', 'target': calendar_url,
-                          'audience': AGENT_TOOLS_AUDIENCE},
+        'workiq-entra': entra(WORKIQ_URL, WORKIQ_AUDIENCE, WORKIQ_SCOPE),
+        'workiq-mcp': oauth(WORKIQ_URL, WORKIQ_SCOPE),
+        'm365-calendar': entra(calendar_url, AGENT_TOOLS_AUDIENCE),
         'm365-calendar-oauth': oauth(calendar_url, f'api://{AGENT_TOOLS_AUDIENCE}/McpServers.Calendar.All'),
+        'm365-mail': entra(mail_url, AGENT_TOOLS_AUDIENCE),
+        'm365-mail-oauth': oauth(mail_url, f'api://{AGENT_TOOLS_AUDIENCE}/McpServers.Mail.All'),
     }
     redirects = []
     for name, props in connections.items():
@@ -124,8 +144,10 @@ def main() -> None:
     toolboxes = {
         'onboarding-workiq-entra': ('workiq', 'workiq-entra', WORKIQ_TOOLS),
         'onboarding-workiq-oauth': ('workiq', 'workiq-mcp', WORKIQ_TOOLS),
-        'onboarding-calendar': ('calendar', 'm365-calendar', None),
-        'onboarding-calendar-oauth': ('calendar', 'm365-calendar-oauth', None),
+        'onboarding-calendar': ('calendar', 'm365-calendar', CALENDAR_TOOLS),
+        'onboarding-calendar-oauth': ('calendar', 'm365-calendar-oauth', CALENDAR_TOOLS),
+        'onboarding-mail': ('mail', 'm365-mail', MAIL_TOOLS),
+        'onboarding-mail-oauth': ('mail', 'm365-mail-oauth', MAIL_TOOLS),
     }
     for name, (label, connection, allowed) in toolboxes.items():
         tool = {'type': 'mcp', 'server_label': label, 'require_approval': 'never',
@@ -137,11 +159,18 @@ def main() -> None:
                               json={'description': f'Assistant d’accueil · {connection}', 'tools': [tool]})
         if response.status_code >= 400:
             raise SystemExit(f'Toolbox {name} : {response.status_code} {response.text[:300]}')
-        print(f"Toolbox {name} : version {response.json().get('version')}")
+        version = response.json().get('version')
+        # Le point MCP sans version sert la version par défaut : sans promotion, l'ancienne liste d'outils resterait.
+        promoted = httpx.patch(f'{endpoint}/toolboxes/{name}?api-version=v1', timeout=60,
+                               headers={'Authorization': f'Bearer {token}'}, json={'default_version': version})
+        if promoted.status_code >= 400:
+            raise SystemExit(f'Toolbox {name} : version par défaut {promoted.status_code} {promoted.text[:300]}')
+        print(f'Toolbox {name} : version {version} (par défaut)')
 
     url = lambda name: f'{endpoint}/toolboxes/{name}/mcp?api-version=v1'  # noqa: E731
-    values = {'WORKIQ_TOOLBOX_ENDPOINT': f"{url('onboarding-workiq-entra')},{url('onboarding-workiq-oauth')}",
-              'WORKIQ_CALENDAR_ENDPOINT': f"{url('onboarding-calendar')},{url('onboarding-calendar-oauth')}"}
+    values = {'WORKIQ_TOOLBOX_ENDPOINT': f"{url('onboarding-workiq-oauth')},{url('onboarding-workiq-entra')}",
+              'WORKIQ_CALENDAR_ENDPOINT': f"{url('onboarding-calendar-oauth')},{url('onboarding-calendar')}",
+              'WORKIQ_MAIL_ENDPOINT': f"{url('onboarding-mail-oauth')},{url('onboarding-mail')}"}
     for key, value in values.items():
         subprocess.run(['azd', 'env', 'set', key, value], check=True, cwd=ROOT, capture_output=True,
                        shell=os.name == 'nt')

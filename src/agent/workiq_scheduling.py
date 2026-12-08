@@ -1,14 +1,17 @@
-"""Planification de la remise du PC avec Work IQ (agenda Microsoft 365 de l'utilisateur appelant).
+"""Planification de la remise du PC et courrier, avec les droits Microsoft 365 de l'utilisateur appelant.
 
-Le client parle au point MCP d'une toolbox Foundry dont la connexion Work IQ est déléguée
-(`UserEntraToken`) : chaque lecture ou écriture s'exécute avec les droits Microsoft 365 de la
-personne qui a déclenché le tour Teams, jamais avec une identité applicative.
+Le client parle aux points MCP de toolboxes Foundry dont les connexions sont déléguées (OAuth ou
+`UserEntraToken`) : chaque lecture ou écriture s'exécute avec les droits de la personne qui a déclenché le
+tour Teams, jamais avec une identité applicative.
 
-- lecture : `/me`, heures ouvrées, `calendarView` du technicien, et agenda de l'arrivant s'il est partagé ;
-- écriture : `create_entity /me/events` avec l'arrivant en participant (Outlook envoie l'invitation).
+- Work IQ (`WorkIQAgent.Ask`, lecture seule) : `fetch` (`/me`, `calendarView` du technicien, agenda de
+  l'arrivant s'il est partagé) et `ask` ; aucune écriture Work IQ (la politique du tenant reste fermée) ;
+- serveur Agenda d'Agent 365 (`mcp_CalendarTools`) : créneaux communs (`FindMeetingTimes`) et vraie invitation
+  (`CreateEvent`, organisateur = l'appelant, Outlook envoie l'invitation aux participants) ;
+- serveur Mail d'Agent 365 (`mcp_MailTools`) : envoi (`SendEmailWithAttachments`), brouillon en repli.
 
-La politique Work IQ du tenant bloque les écritures par défaut : ce refus est remonté tel quel
-(`WorkIQPolicyDenied`) pour basculer sur une invitation Outlook pré-remplie, sans réessai.
+Un refus du serveur est remonté (`WorkIQPolicyDenied`) pour basculer sur un lien Outlook pré-rempli, jamais
+présenté comme envoyé ; un résultat non vérifiable (`WorkIQUncertain`) n'est ni réessayé ni doublé d'un lien.
 """
 
 from __future__ import annotations
@@ -67,6 +70,9 @@ def skip(endpoint: str) -> None:
 
 
 CONSENT_URL = re.compile(r'https://[a-z0-9.-]+\.(?:consent\.azure-apihub\.net|azure-apim\.net)/[^\s"\\]+')
+
+
+DENIED = re.compile(r'(?i)polic|denied|forbidden|\b403\b|not allowed|unauthori[sz]ed|access is blocked')
 
 
 class WorkIQPolicyDenied(Exception):
@@ -200,19 +206,25 @@ class WorkIQScheduler:
     def __init__(self, endpoint: str | tuple[str, ...], token: TokenProvider, *,
                  headers: Callable[[], dict[str, str]] | None = None,
                  transport: httpx.AsyncBaseTransport | None = None, shared_calendars: tuple[str, ...] = (),
-                 calendar_endpoint: str = ''):
-        # Plusieurs toolboxes possibles, essayées dans l'ordre : passthrough Entra puis OAuth avec consentement.
+                 calendar_endpoint: str = '', mail_endpoint: str = ''):
+        # Plusieurs toolboxes possibles, essayées dans l'ordre : OAuth délégué (Teams) puis passthrough Entra.
         self.endpoints = (endpoint,) if isinstance(endpoint, str) else tuple(endpoint)
         if not self.endpoints or not all(ENDPOINT.fullmatch(e) for e in self.endpoints):
             raise ValueError('Point MCP de toolbox Foundry attendu.')
-        # Serveur MCP Agenda Microsoft 365 (mcp_CalendarTools) : disponibilités communes et invitation.
-        # Plusieurs toolboxes possibles : passthrough Entra (hors Teams), puis OAuth délégué (canal Teams).
-        self.calendar_endpoints = tuple(e.strip() for e in calendar_endpoint.split(',') if e.strip())
-        if not all(ENDPOINT.fullmatch(e) for e in self.calendar_endpoints):
-            raise ValueError('Point MCP de toolbox Foundry attendu pour l’agenda.')
+        # Serveurs MCP Agenda (mcp_CalendarTools) et Mail (mcp_MailTools) d'Agent 365, même mécanique.
+        self.calendar_endpoints = self._split(calendar_endpoint, 'l’agenda')
         self.calendar_endpoint = self.calendar_endpoints[0] if self.calendar_endpoints else ''
+        self.mail_endpoints = self._split(mail_endpoint, 'le courrier')
+        self.mail_endpoint = self.mail_endpoints[0] if self.mail_endpoints else ''
         self.endpoint, self._token, self._headers, self._transport = self.endpoints[0], token, headers, transport
         self.shared_calendars = self._shared(shared_calendars)
+
+    @staticmethod
+    def _split(value: str, label: str) -> tuple[str, ...]:
+        endpoints = tuple(e.strip() for e in value.split(',') if e.strip())
+        if not all(ENDPOINT.fullmatch(e) for e in endpoints):
+            raise ValueError(f'Point MCP de toolbox Foundry attendu pour {label}.')
+        return endpoints
 
     @staticmethod
     def _shared(paths: tuple[str, ...]) -> tuple[str, ...]:
@@ -244,42 +256,49 @@ class WorkIQScheduler:
             # pas résoudre l'identité. Comportement attendu : la toolbox OAuth prend le relais, sans bruit d'erreur.
             logger.info('%s_passthrough_unavailable', label)
             raise WorkIQUnavailable(PASSTHROUGH)
-        logger.warning('%s_toolbox_error: %s', label, message[:600])
+        logger.warning('%s_toolbox_error: %s', label, message[:600] if label != 'mail' else f'{len(message)} car.')
         raise WorkIQUnavailable(f'{label}_toolbox_error')
 
-    async def _calendar(self, name: str, arguments: dict[str, Any], *,
-                        mutation: bool = False) -> tuple[dict[str, Any], str]:
-        """Appel au serveur Agenda : renvoie l'objet JSON de la réponse et le texte brut (erreur éventuelle).
+    async def _calendar(self, name: str, arguments: dict[str, Any], *, mutation: bool = False,
+                        call_headers: dict[str, str] | None = None) -> tuple[dict[str, Any], str]:
+        return await self._m365('calendar', name, arguments, mutation=mutation, call_headers=call_headers)
+
+    async def _m365(self, label: str, name: str, arguments: dict[str, Any], *, mutation: bool = False,
+                    call_headers: dict[str, str] | None = None) -> tuple[dict[str, Any], str]:
+        """Appel à un serveur Agent 365 (`calendar` ou `mail`) : objet JSON de la réponse et texte brut.
 
         Les toolboxes sont essayées dans l'ordre (la dernière qui a répondu en premier). Une toolbox en erreur
         avant tout appel au serveur passe la main ; une réponse du serveur, même en échec, est définitive.
+        Le texte d'un appel `mail` n'est jamais journalisé (il peut reprendre le message, donc un secret).
         """
         consent: WorkIQConsentRequired | None = None
-        order = ordered(self.calendar_endpoints, self.calendar_endpoint)
-        for endpoint in order:
+        endpoints, preferred = getattr(self, f'{label}_endpoints'), getattr(self, f'{label}_endpoint')
+        for endpoint in ordered(endpoints, preferred):
             try:
-                payload = await self._post(endpoint, f'calendar___{name}', arguments)
+                payload = await self._post(endpoint, f'{label}___{name}', arguments, call_headers)
                 if payload.get('error'):
-                    self._toolbox_error(payload, 'calendar')
+                    self._toolbox_error(payload, label)
             except WorkIQConsentRequired as exc:
                 consent = consent or exc
                 continue
             except WorkIQUnavailable as exc:
                 if str(exc) == PASSTHROUGH:
                     skip(endpoint)
+                elif str(exc) == 'no_call_context':
+                    raise
                 continue
             except (httpx.TimeoutException, httpx.TransportError):
                 if mutation:
                     raise
                 continue
-            self.calendar_endpoint = endpoint
+            setattr(self, f'{label}_endpoint', endpoint)
             result = payload.get('result') or {}
             text = ' '.join(c.get('text', '') for c in result.get('content') or [] if isinstance(c, dict))
             if result.get('isError'):
-                logger.warning('calendar_tool_error: %s', text[:300])
+                logger.warning('%s_tool_error: %s', label, text[:300] if label != 'mail' else f'{len(text)} car.')
                 return {}, text
             return _tool_json(text), text
-        raise consent or WorkIQUnavailable('calendar_unavailable')
+        raise consent or WorkIQUnavailable(f'{label}_unavailable')
 
     async def block_personal(self, *, subject: str, start: datetime, end: datetime) -> dict[str, Any]:
         """Blocage dans l'agenda de l'appelant (sans invité) via le serveur Agenda Work IQ.
@@ -318,23 +337,6 @@ class WorkIQScheduler:
                 content = {}
         return content if isinstance(content, dict) else {}
 
-    async def _call_any(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        """Appel `workiq___*` sur la première toolbox qui accepte (erreur de toolbox = aucun appel au serveur)."""
-        consent: WorkIQConsentRequired | None = None
-        for endpoint in ordered(self.endpoints, self.endpoint):
-            previous, self.endpoint = self.endpoint, endpoint
-            try:
-                return await self._call(name, arguments)
-            except WorkIQConsentRequired as exc:
-                consent = consent or exc
-            except WorkIQUnavailable as exc:
-                if str(exc) == PASSTHROUGH:
-                    skip(endpoint)
-                elif not str(exc).endswith('_toolbox_error'):
-                    raise
-            self.endpoint = previous
-        raise consent or WorkIQUnavailable('all_endpoints_failed')
-
     async def ask(self, question: str, call_headers: dict[str, str] | None = None) -> str:
         """Recherche Microsoft 365 (SharePoint, fichiers, courriels) via Work IQ, avec les droits délégués du tour.
 
@@ -372,7 +374,21 @@ class WorkIQScheduler:
 
     async def whoami(self, call_headers: dict[str, str] | None = None) -> dict[str, Any]:
         """Diagnostic : identité Microsoft 365 vue par Work IQ pour l'appel en cours (aucune donnée métier)."""
-        results = (await self._call('fetch', {'entityUrls': ['/me?$select=id']}, call_headers)).get('results') or [{}]
+        consent: WorkIQConsentRequired | None = None
+        for endpoint in ordered(self.endpoints, self.endpoint):
+            previous, self.endpoint = self.endpoint, endpoint
+            try:
+                content = await self._call('fetch', {'entityUrls': ['/me?$select=id']}, call_headers)
+                break
+            except WorkIQConsentRequired as exc:
+                consent = consent or exc
+            except WorkIQUnavailable as exc:
+                if str(exc) == PASSTHROUGH:
+                    skip(endpoint)
+            self.endpoint = previous
+        else:
+            raise consent or WorkIQUnavailable('all_endpoints_failed')
+        results = content.get('results') or [{}]
         first = results[0] if isinstance(results[0], dict) else {}
         return {'statusCode': first.get('statusCode'), 'id': (first.get('data') or {}).get('id')}
 
@@ -474,64 +490,58 @@ class WorkIQScheduler:
             found.sources.append(f"la disponibilité de {found.guest_name or 'l’arrivant'} (Outlook)")
 
     async def invite(self, *, subject: str, html: str, start: datetime, end: datetime, attendee: tuple[str, str],
-                     location: str, transaction_id: str, endpoint: str = '',
+                     location: str, transaction_id: str, endpoint: str = '',  # noqa: ARG002
                      others: tuple[tuple[str, str], ...] = ()) -> dict[str, Any]:
-        if self.calendar_endpoint:
-            return await self.create_event(subject=subject, html=html, start=start, end=end,
-                                           attendees=[attendee[1], *(mail for _, mail in others)], location=location)
-        if endpoint in self.endpoints:
-            self.endpoint = endpoint
-        body = {'subject': subject, 'body': {'contentType': 'HTML', 'content': html},
-                'start': {'dateTime': start.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S'), 'timeZone': 'UTC'},
-                'end': {'dateTime': end.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S'), 'timeZone': 'UTC'},
-                'location': {'displayName': location}, 'showAs': 'busy', 'isReminderOn': True,
-                'reminderMinutesBeforeStart': 30, 'responseRequested': True, 'transactionId': transaction_id,
-                'attendees': [{'type': 'required', 'emailAddress': {'name': name, 'address': mail}}
-                              for name, mail in (attendee, *others)]}
-        try:
-            result = await self._call('create_entity', {'parentUrl': '/me/events',
-                                                        'jsonBody': json.dumps(body, ensure_ascii=False)})
-        except (httpx.TimeoutException, httpx.TransportError) as exc:
-            raise WorkIQUncertain() from exc
-        status, error = result.get('statusCode'), str(result.get('error') or '')
-        if status == 400 and 'policy' in error.lower():
-            raise WorkIQPolicyDenied(error[:200])
-        event = result.get('data') if isinstance(result.get('data'), dict) else {}
-        if status != 201 or not event.get('id'):
-            if status in (400, 401, 403):
-                raise WorkIQUnavailable(f'create_{status}')
-            raise WorkIQUncertain()
-        return event
+        """Invitation de l'arrivant (et d'autres participants) par le serveur Agenda : vrai événement Outlook."""
+        return await self.create_event(subject=subject, html=html, start=start, end=end,
+                                       attendees=[attendee[1], *(mail for _, mail in others)], location=location)
 
     async def send_mail(self, *, to: list[str], subject: str, html: str, draft_only: bool = False) -> str:
         """Écriture (après approbation sur carte uniquement) : e-mail envoyé avec les droits de l'appelant.
 
-        Renvoie « sent » ou « draft » (brouillon déposé dans ses Brouillons Outlook). Lève WorkIQPolicyDenied si la
-        politique du tenant refuse l'écriture, WorkIQUncertain si le résultat n'est pas vérifiable. Le contenu n'est
-        jamais journalisé (il peut porter un secret à usage unique).
+        Serveur Mail d'Agent 365 (`mcp_MailTools`), indépendant de la politique d'écriture Work IQ. Renvoie « sent »
+        ou « draft » (brouillon déposé dans ses Brouillons Outlook si l'envoi est refusé). Lève WorkIQPolicyDenied si
+        l'envoi et le brouillon sont refusés, WorkIQUncertain si le résultat d'un envoi parti n'est pas vérifiable.
+        Le contenu n'est jamais journalisé ni conservé (il peut porter un secret à usage unique).
         """
-        message = {'subject': subject[:250], 'body': {'contentType': 'HTML', 'content': html},
-                   'toRecipients': [{'emailAddress': {'address': a}} for a in to]}
-        attempts = [('draft', '/me/messages', message)] if draft_only else [
-            ('sent', '/me/sendMail', {'message': message, 'saveToSentItems': True}),
-            ('draft', '/me/messages', message)]
+        return (await self.send_mail_detail(to=to, subject=subject, html=html, draft_only=draft_only))[0]
+
+    async def send_mail_detail(self, *, to: list[str], subject: str, html: str, draft_only: bool = False,
+                               call_headers: dict[str, str] | None = None) -> tuple[str, str]:
+        """Comme send_mail, avec l'identifiant du message renvoyé par le serveur (diagnostic)."""
+        if not self.mail_endpoints:
+            raise WorkIQUnavailable('mail_not_configured')
+        arguments = {'to': list(to), 'subject': subject[:250], 'body': html, 'contentType': 'HTML'}
+        attempts = [('draft', 'CreateDraftMessage')] if draft_only else [
+            ('sent', 'SendEmailWithAttachments'), ('draft', 'CreateDraftMessage')]
         denied = False
-        for outcome, parent, body in attempts:
+        for outcome, tool in attempts:
             try:
-                result = await self._call_any('create_entity', {'parentUrl': parent,
-                                                            'jsonBody': json.dumps(body, ensure_ascii=False)})
+                data, text = await self._m365('mail', tool, arguments, mutation=True, call_headers=call_headers)
             except (httpx.TimeoutException, httpx.TransportError) as exc:
                 raise WorkIQUncertain() from exc
-            status, error = result.get('statusCode'), str(result.get('error') or '')
-            if status in (200, 201, 202, 204):
-                return outcome
-            if status in (400, 403) and ('policy' in error.lower() or 'denied' in error.lower() or status == 403):
+            message = data.get('data') if isinstance(data.get('data'), dict) else {}
+            status = str(data.get('message') or '').lower()
+            if message.get('sent') is True or (outcome == 'draft' and (message or 'success' in status)):
+                return outcome, str(message.get('messageId') or message.get('id') or '')
+            if not data and DENIED.search(text):
                 denied = True
                 continue
-            if status is None or status >= 500:
+            if data or 'success' in text.lower():
+                # Réponse du serveur sans preuve d'envoi : le message a pu partir, aucun repli.
                 raise WorkIQUncertain()
-            logger.warning('workiq_mail_refused status=%s', status)
+            logger.warning('mail_refused tool=%s', tool)
+            break
         raise WorkIQPolicyDenied('mail') if denied else WorkIQUnavailable('mail_refused')
+
+    async def cancel_event(self, event_id: str, comment: str = '',
+                           call_headers: dict[str, str] | None = None) -> bool:
+        """Annule un événement dont l'appelant est l'organisateur (participants prévenus, retiré de l'agenda)."""
+        if not self.calendar_endpoints:
+            raise WorkIQUnavailable('calendar_not_configured')
+        data, text = await self._calendar('CancelEvent', {'eventId': event_id, 'comment': comment[:200]},
+                                          mutation=True, call_headers=call_headers)
+        return bool(data) or 'cancelled successfully' in text.lower()
 
     async def find_meeting_times(self, attendees: list[str], start: datetime, end: datetime, *,
                                  minutes: int = SLOT_MINUTES) -> list[tuple[datetime, datetime]]:
@@ -549,8 +559,11 @@ class WorkIQScheduler:
         return _free_suggestions(data)
 
     async def create_event(self, *, subject: str, start: datetime, end: datetime, attendees: list[str],
-                           html: str = '', location: str = '') -> dict[str, Any]:
-        """Écriture (après confirmation sur carte uniquement) : événement dans l'agenda de l'appelant."""
+                           html: str = '', location: str = '',
+                           call_headers: dict[str, str] | None = None) -> dict[str, Any]:
+        """Écriture (après confirmation sur carte uniquement) : vrai événement Outlook dont l'appelant est
+        l'organisateur ; Outlook envoie l'invitation aux participants. Renvoie l'événement (avec son `id`) ou lève
+        une exception : jamais de succès sans identifiant d'événement."""
         if not self.calendar_endpoints:
             raise WorkIQUnavailable('calendar_not_configured')
         try:
@@ -559,14 +572,17 @@ class WorkIQScheduler:
                 'startDateTime': start.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S'),
                 'endDateTime': end.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S'), 'timeZone': 'UTC',
                 'bodyContent': html, 'bodyContentType': 'HTML', 'location': location,
-                'isOnlineMeeting': False, 'allowNewTimeProposals': True}, mutation=True)
+                'isOnlineMeeting': False, 'allowNewTimeProposals': True}, mutation=True, call_headers=call_headers)
         except WorkIQUnavailable:
             raise
         except (httpx.TimeoutException, httpx.TransportError) as exc:
             raise WorkIQUncertain() from exc
         if not data:
-            if 'policy' in text.lower() or 'denied' in text.lower():
+            if DENIED.search(text):
                 raise WorkIQPolicyDenied(text[:200])
+            if 'success' in text.lower():
+                # Créé sans identifiant lisible : l'invitation a pu partir, aucun lien de secours.
+                raise WorkIQUncertain()
             raise WorkIQUnavailable('calendar_create_failed')
         if not data.get('id'):
             raise WorkIQUncertain()
@@ -592,7 +608,7 @@ def personal_calendar_writer(scheduler: WorkIQScheduler, subject: str):
 
 
 def hosted_scheduler(endpoint: str, shared_calendars: tuple[str, ...] = (),
-                     calendar_endpoint: str = '') -> WorkIQScheduler:
+                     calendar_endpoint: str = '', mail_endpoint: str = '') -> WorkIQScheduler:
     """Agent hébergé : identité managée vers la toolbox + identifiant d'appel Foundry (contexte utilisateur)."""
     import asyncio
 
@@ -613,4 +629,4 @@ def hosted_scheduler(endpoint: str, shared_calendars: tuple[str, ...] = (),
 
     endpoints = tuple(e.strip() for e in endpoint.split(',') if e.strip())
     return WorkIQScheduler(endpoints, token, headers=headers, shared_calendars=shared_calendars,
-                           calendar_endpoint=calendar_endpoint)
+                           calendar_endpoint=calendar_endpoint, mail_endpoint=mail_endpoint)

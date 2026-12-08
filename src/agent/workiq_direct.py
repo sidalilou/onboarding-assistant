@@ -1,10 +1,11 @@
 """Work IQ appelé directement depuis l'agent (sans toolbox Foundry) : MCP streamable HTTP + jeton délégué.
 
 Même interface que `WorkIQScheduler` (ask, availability, invite, block_personal, find_meeting_times,
-create_event) : les espaces technicien et RH, la recherche et le parcours « Bloquer dans mon agenda » ne changent
-pas. Chaque appel porte `Authorization: Bearer <jeton délégué de l'utilisateur du tour>` vers :
-- le serveur Work IQ (`https://workiq.svc.cloud.microsoft/mcp`) : fetch, create_entity, ask... ;
-- le serveur Agenda Microsoft 365 (`.../servers/mcp_CalendarTools`) : FindMeetingTimes, CreateEvent.
+create_event, send_mail) : les espaces technicien et RH, la recherche et le parcours « Bloquer dans mon agenda » ne
+changent pas. Chaque appel porte `Authorization: Bearer <jeton délégué de l'utilisateur du tour>` vers :
+- le serveur Work IQ (`https://workiq.svc.cloud.microsoft/mcp`) : fetch et ask (lecture seule) ;
+- les serveurs Agenda et Mail d'Agent 365 (`.../servers/mcp_CalendarTools`, `mcp_MailTools`) : FindMeetingTimes,
+  CreateEvent, SendEmailWithAttachments.
 
 Aucune permission applicative : sans jeton de l'utilisateur, l'appel lève `WorkIQConsentRequired` avec le lien de
 connexion, comme le chemin toolbox.
@@ -18,8 +19,8 @@ from typing import Any
 
 import httpx
 
-from .workiq_auth import (CALENDAR_SCOPE, WORKIQ_SCOPE, WORKIQ_SERVER_URL, DelegatedTokens, calendar_server_url,
-                          current_user)
+from .workiq_auth import (CALENDAR_SCOPE, MAIL_SCOPE, WORKIQ_SCOPE, WORKIQ_SERVER_URL, DelegatedTokens,
+                          calendar_server_url, current_user, mail_server_url)
 from .workiq_scheduling import WorkIQScheduler, WorkIQUnavailable
 
 logger = logging.getLogger(__name__)
@@ -60,18 +61,21 @@ def _reply(response: httpx.Response, rpc_id: int) -> dict[str, Any]:
 class DirectWorkIQ(WorkIQScheduler):
     def __init__(self, tokens: DelegatedTokens, *, workiq_url: str = WORKIQ_SERVER_URL, calendar_url: str = '',
                  shared_calendars: tuple[str, ...] = (), workiq_scope: str = WORKIQ_SCOPE,
-                 calendar_scope: str = CALENDAR_SCOPE, transport: httpx.AsyncBaseTransport | None = None):
+                 calendar_scope: str = CALENDAR_SCOPE, transport: httpx.AsyncBaseTransport | None = None,
+                 mail_url: str = '', mail_scope: str = MAIL_SCOPE):
         calendar_url = calendar_url or calendar_server_url(tokens.tenant)
-        for url in (workiq_url, calendar_url):
+        mail_url = mail_url or mail_server_url(tokens.tenant)
+        for url in (workiq_url, calendar_url, mail_url):
             if not url.startswith('https://') or not url.split('/')[2].endswith('.svc.cloud.microsoft'):
                 raise ValueError('Serveur MCP Microsoft 365 attendu (https://*.svc.cloud.microsoft).')
         # Pas d'appel au constructeur parent : il n'accepte que des points MCP de toolbox Foundry.
         self.endpoints, self.endpoint = (workiq_url,), workiq_url
         self.calendar_endpoints, self.calendar_endpoint = (calendar_url,), calendar_url
+        self.mail_endpoints, self.mail_endpoint = (mail_url,), mail_url
         self.shared_calendars = self._shared(shared_calendars)
         self._token, self._headers, self._transport = None, None, transport
         self.tokens = tokens
-        self._scopes = {workiq_url: workiq_scope, calendar_url: calendar_scope}
+        self._scopes = {workiq_url: workiq_scope, calendar_url: calendar_scope, mail_url: mail_scope}
         # Session MCP par serveur et par utilisateur (le jeton porte l'identité, la session ne se partage pas).
         self._sessions: dict[tuple[str, str], tuple[str, str]] = {}
 
@@ -152,4 +156,6 @@ def direct_scheduler(tokens: DelegatedTokens, env: dict[str, str], shared: tuple
     return DirectWorkIQ(tokens, workiq_url=(env.get('WORKIQ_SERVER_URL') or WORKIQ_SERVER_URL).strip(),
                         calendar_url=(env.get('WORKIQ_CALENDAR_SERVER_URL') or '').strip(), shared_calendars=shared,
                         workiq_scope=(env.get('WORKIQ_SCOPE') or WORKIQ_SCOPE).strip(),
-                        calendar_scope=(env.get('WORKIQ_CALENDAR_SCOPE') or CALENDAR_SCOPE).strip())
+                        calendar_scope=(env.get('WORKIQ_CALENDAR_SCOPE') or CALENDAR_SCOPE).strip(),
+                        mail_url=(env.get('WORKIQ_MAIL_SERVER_URL') or '').strip(),
+                        mail_scope=(env.get('WORKIQ_MAIL_SCOPE') or MAIL_SCOPE).strip())

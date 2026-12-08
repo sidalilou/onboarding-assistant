@@ -187,22 +187,37 @@ Sans configuration, l'agent répond à partir de la base locale `knowledge/`. Po
 
 Sonde : `{"task":"knowledge_probe","query":"le VPN ne se connecte pas"}`.
 
-## 7. Work IQ (agenda et recherche Microsoft 365)
+## 7. Work IQ, agenda et courrier Microsoft 365
 
-Work IQ est appelé avec les droits délégués de l'utilisateur, au travers de toolboxes Foundry. Dans Teams,
-seules les connexions OAuth2 fonctionnent : il faut une application Entra.
+Work IQ (recherche, lecture des agendas) et les serveurs Agenda et Mail d'Agent 365 (invitation, e-mail) sont
+appelés avec les droits délégués de l'utilisateur, au travers de toolboxes Foundry. Dans Teams, seules les
+connexions OAuth2 fonctionnent : il faut une application Entra.
 
 **Prérequis tenant**, par un administrateur :
 
 - licences Microsoft 365 Copilot et facturation Copilot Credits ;
-- consentement administrateur pour Work IQ (`WorkIQ.Read`, `WorkIQ.Act`, `WorkIQAgent.Ask`) et pour
-  Agent Tools (`McpServers.Calendar.All`).
+- consentement administrateur pour les permissions ci-dessous, et rien d'autre (moindre privilège).
+
+| API | Permission déléguée | Pourquoi |
+| --- | --- | --- |
+| Work IQ | `WorkIQAgent.Ask` | Questions documentaires (`ask`) et lectures (`fetch` : profil, agendas lisibles). Suffit seule : `WorkIQ.Read` refuse `ask`, `WorkIQ.Act` n'ajoute que des écritures. |
+| Agent Tools | `McpServers.Calendar.All` | Créneaux communs (`FindMeetingTimes`) et vraie invitation de remise (`CreateEvent`). Seul scope publié pour ce serveur. |
+| Agent Tools | `McpServers.Mail.All` | E-mail du Temporary Access Pass au manager (`SendEmailWithAttachments`), brouillon en repli. Seul scope publié pour ce serveur. |
+| (jeton) | `offline_access` | Demandé par les connexions OAuth pour renouveler le jeton sans reconnexion. |
+
+Non accordés : `WorkIQ.Read`, `WorkIQ.Act`, `WorkIQAgent.Ask.Selected` (obsolète), `WorkIQSettings.*`.
+Chaque toolbox limite en plus les outils exposés (`allowed_tools`) : Work IQ `fetch` et `ask` (aucune
+écriture Work IQ) ; Agenda `FindMeetingTimes`, `CreateEvent` et `CancelEvent` (ce dernier pour la sonde
+`calendar_probe`, qui annule son propre événement de test) ; Mail `SendEmailWithAttachments` et
+`CreateDraftMessage`. La politique Work IQ du tenant reste en lecture seule (« Allow write actions » désactivé) :
+elle ne concerne pas les serveurs Agenda et Mail.
 
 **Application Entra** (une seule organisation) :
 
 1. Créer l'application et un secret client.
-2. Permissions déléguées : `Work IQ` > `WorkIQ.Read`, `WorkIQ.Act`, `WorkIQAgent.Ask` ;
-   `Agent Tools` > `McpServers.Calendar.All`. Donner le consentement administrateur.
+2. Permissions déléguées : `Work IQ` > `WorkIQAgent.Ask` ; `Agent Tools` > `McpServers.Calendar.All`,
+   `McpServers.Mail.All`. Donner le consentement administrateur. Après un retrait de permission, les
+   utilisateurs reconsentent la connexion OAuth au premier usage (carte **Autoriser**).
 
 **Connexions et toolboxes Foundry :**
 
@@ -212,18 +227,25 @@ python tools/setup_workiq.py --client-id <app-id>
 Remove-Item Env:WORKIQ_OAUTH_CLIENT_SECRET
 ```
 
-Le script crée quatre connexions et quatre toolboxes, renseigne `WORKIQ_TOOLBOX_ENDPOINT` et
-`WORKIQ_CALENDAR_ENDPOINT` dans l'environnement azd et affiche les URI de redirection à ajouter à
-l'application Entra (plateforme **Web**). Ajouter ces URI, puis redéployer l'agent.
+Le script crée six connexions et six toolboxes (Work IQ, Agenda, Mail ; chacune en OAuth et en passthrough
+Entra), publie la nouvelle version de chaque toolbox comme version par défaut, renseigne
+`WORKIQ_TOOLBOX_ENDPOINT`, `WORKIQ_CALENDAR_ENDPOINT` et `WORKIQ_MAIL_ENDPOINT` dans l'environnement azd (toolbox
+OAuth en premier : le passthrough Entra échoue derrière Bot Service) et affiche les URI de redirection à ajouter
+à l'application Entra (plateforme **Web**). Ajouter ces URI, puis redéployer l'agent.
 
 Au premier usage, chaque utilisateur donne son consentement depuis la carte **Autoriser** affichée dans
-Teams, puis clique **Réessayer**.
+Teams (une fois pour Work IQ, l'agenda et le courrier), puis clique **Réessayer**.
 
-Sonde : `{"task":"workiq_ask_probe","query":"procédure MFA"}` (renvoie les noms des documents cités).
+Sondes (au nom de la personne qui invoque, aucune donnée métier) :
 
-Pour ouvrir l'écriture d'événements au serveur Work IQ générique, modifier la politique dans le centre
-d'administration Microsoft 365 (**Agents** > **Tools** > **Work IQ MCP** > **Policy**). Le serveur Agenda
-utilisé pour les invitations n'est pas concerné.
+- `{"task":"workiq_ask_probe","query":"procédure MFA"}` : noms des documents cités ;
+- `{"task":"calendar_probe","attendees":["<adresse>"]}` : crée une vraie invitation le lendemain à 19 h, renvoie
+  son `eventId`, puis l'annule (`cancelled: true`, participants prévenus) ;
+- `{"task":"mail_probe","to":"<adresse du tenant>"}` : envoie un e-mail de test sans secret, renvoie
+  `outcome: sent` et le `messageId`.
+
+Le manager du scénario n'a pas de compte Teams : utiliser une vraie boîte du tenant de démo (par exemple celle
+du compte administrateur qui anime la démo) pour montrer la réception de l'e-mail et de l'invitation.
 
 ### Mode direct, sans toolbox (`WORKIQ_MODE=direct`)
 

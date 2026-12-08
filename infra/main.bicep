@@ -62,7 +62,7 @@ param storeWorkiqClientSecretInVault bool = false
 @secure()
 @description('Secret client de l\'application Entra Work IQ, utilisé si storeWorkiqClientSecretInVault=true.')
 param workiqClientSecret string = ''
-@description('Work IQ direct : Application (client) ID de l\'application Entra déléguée (WorkIQ.*, McpServers.Calendar.All).')
+@description('Work IQ direct : Application (client) ID de l\'application Entra déléguée (WorkIQAgent.Ask, McpServers.Calendar.All, McpServers.Mail.All).')
 param workiqClientId string = ''
 @description('Work IQ direct : URL de la page de connexion quand le serveur MCP n\'est pas déployé par ce gabarit.')
 param workiqAuthBaseUrl string = ''

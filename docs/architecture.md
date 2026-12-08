@@ -167,7 +167,7 @@ retenu est donc un code d'autorisation avec PKCE maîtrisé de bout en bout :
   stockage Foundry de l'agent, utilisable seulement avec le secret client (Key Vault en mode entreprise) ;
 - jetons d'accès en mémoire jusqu'à expiration ; `invalid_grant` efface le jeton et redemande la connexion.
 
-Le jeton reste celui de l'utilisateur (permissions déléguées `WorkIQ.*`, `McpServers.Calendar.All`) ; aucune
+Le jeton reste celui de l'utilisateur (permissions déléguées `WorkIQAgent.Ask`, `McpServers.Calendar.All`, `McpServers.Mail.All`) ; aucune
 permission applicative n'est demandée.
 
 ## Parcours du premier jalon

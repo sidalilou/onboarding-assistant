@@ -49,8 +49,8 @@ class ScriptedModel(FunctionInvocationLayer, ChatMiddlewareLayer, BaseChatClient
 
 
 class FakeScheduler:
-    def __init__(self):
-        self.mails, self.events = [], []
+    def __init__(self, event_error=None):
+        self.mails, self.events, self.event_error = [], [], event_error
 
     async def send_mail(self, *, to, subject, html, draft_only=False):
         self.mails.append({'to': to, 'subject': subject, 'html': html})
@@ -58,6 +58,8 @@ class FakeScheduler:
 
     async def create_event(self, **kwargs):
         self.events.append(kwargs)
+        if self.event_error:
+            raise self.event_error
         return {'id': 'evt-1'}
 
     async def ask(self, question):
@@ -251,8 +253,44 @@ def test_tap_is_shown_once_to_hr_even_without_work_iq():
     card = run(p.hr.turn(INES, None, 'Envoie ses identifiants'))
     sent = confirm(p.hr, INES, card)
     tap = re.search(r'`([A-Za-z0-9]{12})`', sent.text).group(1)
-    assert 'Work IQ n’est pas configuré' in sent.text and 'affiché une seule fois' in sent.text
+    assert 'L’envoi d’e-mail n’est pas configuré' in sent.text and 'affiché une seule fois' in sent.text
     assert tap not in json.dumps(p.cards._data, ensure_ascii=False) and tap not in confirm(p.hr, INES, card).text
+
+
+@pytest.mark.parametrize('error', [None, 'denied', 'uncertain'])
+def test_handover_sends_a_real_invitation_to_the_known_manager_only_with_an_event_id(error):
+    from agent.technician_procedures import PROCEDURES
+    from agent.workiq_scheduling import WorkIQPolicyDenied, WorkIQUncertain
+
+    scheduler = FakeScheduler({'denied': WorkIQPolicyDenied('policy'), 'uncertain': WorkIQUncertain()}.get(error))
+    slot = (TODAY + timedelta(days=21)).isoformat()
+    model = ScriptedModel([('declarer_arrivees', batch(('Jordan Martin', D1, 'Comptabilité')))],
+                          [('simuler_creation_compte', {'personne': 'Jordan'})],
+                          [('envoyer_identifiants', {'personne': 'Jordan', 'email_destinataire':
+                                                     'manager@contoso.example'})])
+    p = agentic(model, scheduler)
+    confirm(p.hr, INES, run(p.hr.turn(INES, None, 'Déclare Jordan')))
+    confirm(p.hr, INES, run(p.hr.turn(INES, None, 'Simule son compte')))
+    confirm(p.hr, INES, run(p.hr.turn(INES, None, 'Envoie ses identifiants')))
+    run(settle(p))
+    for key in ('hardware', 'software'):
+        model.steps[0:0] = [[('valider_etape', {'personne': 'Jordan', 'etape': key})]]
+        card = run(p.tech.turn(ALAN, None, f'Je valide {key} de Jordan'))
+        assert 'validée' in confirm(p.tech, ALAN, card, **{c: 'true' for c in PROCEDURES[key].check_ids()}).text
+    model.steps[0:0] = [[('proposer_reunion_remise', {'personne': 'Jordan', 'debut': f'{slot}T10:30',
+                                                       'fin': f'{slot}T11:00'})]]
+    card = run(p.hr.turn(INES, None, 'Propose la remise à 10 h 30'))
+    assert 'manager@contoso.example' in json.dumps(card.cards, ensure_ascii=False) and not scheduler.events
+    done = confirm(p.hr, INES, card)
+    call, = scheduler.events
+    assert call['attendees'] == ['manager@contoso.example'] and 'Remise du PC' in call['subject']
+    if error is None:
+        assert 'Invitation Outlook envoyée' in done.text and 'manager@contoso.example a reçu' in done.text
+    elif error == 'denied':
+        assert 'Aucune invitation n’est partie' in done.text and 'deeplink/compose' in done.text
+        assert 'envoyée' not in done.text
+    else:
+        assert 'non vérifiable' in done.text and 'deeplink' not in done.text and 'envoyée' not in done.text
 
 
 def newcomer_space(p, model):

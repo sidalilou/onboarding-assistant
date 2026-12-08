@@ -76,6 +76,9 @@ services:
       # Serveur MCP Agenda Microsoft 365 (mcp_CalendarTools) : créneaux communs et invitation.
       - name: WORKIQ_CALENDAR_ENDPOINT
         value: ${WORKIQ_CALENDAR_ENDPOINT}
+      # Serveur MCP Mail Microsoft 365 (mcp_MailTools) : e-mail du Temporary Access Pass, sans écriture Work IQ.
+      - name: WORKIQ_MAIL_ENDPOINT
+        value: ${WORKIQ_MAIL_ENDPOINT}
       # Work IQ direct (sans toolbox) : WORKIQ_MODE=direct ; vide = toolbox (défaut de la démo).
       - name: WORKIQ_MODE
         value: ${WORKIQ_MODE}

@@ -9,7 +9,7 @@ description: Règles métier du parcours d'arrivée côté RH (échéances J-7 �
 |---|---|---|
 | Déclaration de l'arrivée (ticket ITSM) | RH | dès la signature, au plus tard J-10 |
 | Création du compte (identifiant, groupes, licences, boîte) | Automatisation de l'annuaire | J-7 |
-| Transmission des identifiants (Temporary Access Pass) au manager | RH, via Work IQ | après le compte, avant J-1 |
+| Transmission des identifiants (Temporary Access Pass) au manager | RH, e-mail depuis son Outlook | après le compte, avant J-1 |
 | Préparation du matériel | Technicien | J-5 |
 | Installation des logiciels | Technicien | J-3 |
 | Réunion de remise du PC (accueil RH + technicien) | RH organise, technicien remet | jour J |
@@ -31,7 +31,9 @@ description: Règles métier du parcours d'arrivée côté RH (échéances J-7 �
 
 ## Organiser la réunion de remise
 1. Chercher les créneaux communs RH + technicien (`creneaux_remise`).
-2. Proposer l'un d'eux (`proposer_reunion_remise`) ; l'invitation part après confirmation sur la carte.
+2. Proposer l'un d'eux (`proposer_reunion_remise`) ; au clic de confirmation, un vrai événement Outlook est créé
+   dans l'agenda de la RH et les participants (technicien, manager connu, adresses données) sont invités. Ne jamais
+   dire qu'une invitation est partie sans le résultat du clic.
 3. Enregistrer ensuite l'accord de l'arrivant quand les RH l'ont obtenu.
 
 ## Risques et escalade
