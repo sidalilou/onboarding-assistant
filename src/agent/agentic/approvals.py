@@ -54,6 +54,25 @@ PROACTIVE_TTL = 3 * 86400
 SHOWN_ONCE = re.compile(r'`[A-Za-z0-9]{12}`')
 REQUEST_CATEGORIES = {'WORKSTATION': 'Poste de travail', 'HARDWARE': 'Matériel', 'QUESTION': 'Question / information'}
 SECRET_TEXT = re.compile(r'(?i)(mot de passe|password|passe|code|pin|tap)\s*[:=]\s*\S+')
+STEP_REASON = {'account': 'account', 'hardware': 'stock', 'software': 'licence'}
+REASON_WORDS = (('stock', re.compile(r'(?i)stock|rupture|livraison|mat[ée]riel|[ée]cran|pc\b|hardware')),
+                ('licence', re.compile(r'(?i)licen[cs]e|logiciel|software')),
+                ('account', re.compile(r'(?i)compte|annuaire|account')))
+
+
+def delay_reason_for(step: str, reason: str, note: str = '') -> str:
+    """Motif cohérent avec l'étape en retard : le modèle propose, l'étape et la précision tranchent."""
+    reasons = dict(DELAY_REASONS)
+    text = f'{reason} {note}'
+    hinted = next((value for value, pattern in REASON_WORDS if pattern.search(text)), None)
+    expected = STEP_REASON.get(step)
+    if reason in reasons and reason != 'other' and (expected is None or reason == expected):
+        return reason
+    if hinted and (expected is None or hinted == expected):
+        return hinted
+    return expected or (reason if reason in reasons else 'other')
+
+
 IMPACTS = {'account': 'pas de compte pour la première connexion',
            'hardware': 'poste ou équipement incomplet à la remise',
            'software': 'logiciels métier absents à la remise'}
@@ -512,8 +531,7 @@ class Approvals:
         if task is None:
             raise ApprovalError('Aucune étape ouverte : rien à signaler.')
         name = name_of({**detail['ticket'], 'onboarding': detail.get('onboarding') or {}})
-        reasons = dict(DELAY_REASONS)
-        chosen = reason if reason in reasons else 'other'
+        chosen = delay_reason_for(task['key'], reason, note)
         body = [{'type': 'Input.ChoiceSet', 'id': 'delay_reason', 'value': chosen, 'style': 'expanded',
                  'choices': [{'title': label, 'value': value} for value, label in DELAY_REASONS]},
                 {'type': 'Input.Text', 'id': 'note', 'value': ' '.join(str(note or '').split())[:300],

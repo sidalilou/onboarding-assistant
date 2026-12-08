@@ -6,6 +6,12 @@ description: Procédures fictives de préparation d'une arrivée côté support 
 
 Chaque contrôle est une attestation dans le ticketing fictif, jamais une action réelle.
 
+## « Préparer le dossier » d'une arrivée
+- Présenter ce qu'il faut préparer : profil du service, matériel, logiciels, stock et échéances, puis les contrôles
+  de l'étape en cours. C'est une consultation : aucune écriture tant que le technicien ne la demande pas.
+- Les risques du chemin critique (rupture, étape en retard) sont détectés et signalés aux RH par l'assistant. Un
+  signalement de retard par le technicien sert à ajouter une information (date de livraison, solution de prêt).
+
 ## Création du compte (automatisation, J-7)
 - Objectif : compte nominatif prêt au moins 5 jours avant l'arrivée.
 - Créé par l'automatisation de l'annuaire (simulable sur demande) : identifiant prenom.nom, groupes et licences du

@@ -25,7 +25,7 @@ from .identity import UserIdentity
 from .technician import PLAN_WORDS, RESET_WORDS, TechnicianDesk, demo_arrival_date
 from .workiq_search import is_question, is_search
 from .timeline import (ACCOUNT_DAYS, FOLLOW_UP_MARK, LABELS, PARIS, PC_READY, WATCH_DAYS, card_body, countdown,
-                       days_left, handover, milestones, pc_ready, risks, short, summary)
+                       days_left, delay_signals, handover, milestones, pc_ready, risks, short, summary)
 
 __all__ = ['HRDesk', 'demo_arrival_date']
 
@@ -407,7 +407,9 @@ class HRDesk(TechnicianDesk):
                     found.append((key, f"{item['materiel']} en rupture : la commande devait partir avant le "
                                        f"{short(date.fromisoformat(item['commander_avant']))}, le matériel ne sera pas "
                                        'prêt à J-5', IMPACTS['hardware']))
-        return found
+        # Retard déjà signalé par le technicien sur cette étape : la RH en est informée, pas de seconde alerte.
+        signaled = delay_signals(detail)
+        return [r for r in found if LABELS['hardware' if r[0].startswith('stock-') else r[0]] not in signaled]
 
     async def _risk_sweep(self, send, stats: dict[str, int]) -> dict[str, int]:
         """Routine agentique : l'assistant détecte lui-même les risques et prévient la RH (impact sur le jour J, e-mail

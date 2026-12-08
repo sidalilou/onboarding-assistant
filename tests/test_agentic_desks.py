@@ -18,7 +18,7 @@ pytest.importorskip('agent_framework')
 from agent_framework import (BaseChatClient, ChatMiddlewareLayer, ChatResponse, Content,  # noqa: E402
                              FunctionInvocationLayer, Message)
 
-from agent.agentic.approvals import CANCEL, CONFIRM  # noqa: E402
+from agent.agentic.approvals import CANCEL, CONFIRM, delay_reason_for  # noqa: E402
 from agent.agentic.catalog import DOMAIN, PROFILES, profile_for, stock_check, upn_for  # noqa: E402
 from agent.agentic.harness import DeskAgent, history_key  # noqa: E402
 from agent.agentic.portfolio import Portfolio  # noqa: E402
@@ -240,6 +240,29 @@ def test_routine_detects_the_risk_itself_and_warns_hr_manager_and_technician_onc
     assert 'Jordan Martin' in scheduler.mails[0]['subject']
     comments = json.dumps([d.get('comments') for d in run(onboarding(p))], ensure_ascii=False)
     assert 'Manager informé du risque' in comments
+
+
+def test_delay_reason_follows_the_step_and_routine_does_not_repeat_a_signaled_delay():
+    assert delay_reason_for('hardware', 'account', 'Écran 27 pouces en rupture') == 'stock'
+    assert delay_reason_for('hardware', 'materiel') == 'stock'
+    assert delay_reason_for('software', 'other', 'licence en attente') == 'licence'
+    assert delay_reason_for('account', 'stock') == 'account'
+    soon = (TODAY + timedelta(days=6)).isoformat()
+    model = ScriptedModel([('declarer_arrivees', batch(('Jordan Martin', soon, 'Comptabilité')))],
+                          [('simuler_creation_compte', {'personne': 'Jordan'})],
+                          [('signaler_retard', {'personne': 'Jordan', 'motif': 'account',
+                                                'precision': 'Écran 27 pouces en rupture'})])
+    p = agentic(model)
+    confirm(p.hr, INES, run(p.hr.turn(INES, None, 'Déclare Jordan')))
+    confirm(p.hr, INES, run(p.hr.turn(INES, None, 'Crée son compte')))
+    card = run(p.tech.turn(ALAN, None, 'Signale le retard de l’écran pour Jordan'))
+    choice = next(b for b in card.cards[0]['body'] if b.get('id') == 'delay_reason')
+    assert choice['value'] == 'stock'
+    confirm(p.tech, ALAN, card)
+    run(settle(p))
+    before = len(p.inbox[INES.object_id])
+    run(p.hr.sweep(p.send))
+    assert not any('Écran 27' in a.text for a in p.inbox[INES.object_id][before:])
 
 
 def test_tap_is_shown_once_to_hr_even_without_work_iq():
