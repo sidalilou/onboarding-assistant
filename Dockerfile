@@ -1,6 +1,6 @@
 # Image du hosted agent (build distant ACR via `azd deploy`, docker.remoteBuild).
 # Image de base épinglée (version + empreinte) ; à mettre à jour avec les correctifs Debian/Python.
-FROM python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+FROM python:3.15.3-slim-trixie@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
